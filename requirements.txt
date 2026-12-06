@@ -1,0 +1,6 @@
+fastapi
+kafka-python
+matplotlib
+numpy
+pandas
+uvicorn[standard]

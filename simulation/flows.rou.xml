@@ -1,0 +1,7 @@
+<routes>
+  <vType id="car" accel="2.6" decel="4.5" sigma="0.5" length="5" maxSpeed="13.89"/>
+  <flow id="blvd_east" type="car" begin="0" end="3600" vehsPerHour="900" from="250426641#0" to="250426641#3" departLane="best" departSpeed="max"/>
+  <flow id="blvd_west" type="car" begin="0" end="3600" vehsPerHour="700" from="250426641#4" to="36851641#3" departLane="best" departSpeed="max"/>
+  <flow id="side_a" type="car" begin="0" end="3600" vehsPerHour="300" from="421567003" to="422280743#1" departLane="best" departSpeed="max"/>
+  <flow id="side_b" type="car" begin="0" end="3600" vehsPerHour="200" from="421706554#0" to="422280765#1" departLane="best" departSpeed="max"/>
+</routes>

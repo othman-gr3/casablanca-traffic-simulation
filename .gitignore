@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+
+# SUMO / simulation run artifacts
+simulation/*.jsonl
+simulation/*.csv
+simulation/*.png
+simulation/*.log
+simulation/stop_*.flag
+
+# Editor and operating-system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
