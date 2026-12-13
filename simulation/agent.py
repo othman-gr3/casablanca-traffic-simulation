@@ -1,77 +1,42 @@
-"""Max-Pressure agent for one signalised intersection (reactive agent with internal state)."""
+"""Backward-compatible wrapper exposing MaxPressureAgent over SignalStateMachine."""
 import traci
+
+from signal_control import (
+    MaxPressureController,
+    SignalStateMachine,
+    build_phase_movements,
+    extract_green_phases,
+)
 
 
 class MaxPressureAgent:
-    def __init__(self, tls_id, min_green=10, max_green=60, yellow=3, all_red=2):
+    """Thin TraCI-backed wrapper around MaxPressureController for standalone scripts like monitor.py."""
+
+    def __init__(self, tls_id, min_green=10, yellow=3, all_red=2, exit_edges=()):
         self.tls = tls_id
-        self.min_green, self.max_green = min_green, max_green
-        self.yellow, self.all_red = yellow, all_red
-
         logic = traci.trafficlight.getAllProgramLogics(tls_id)[0]
-        states = [p.state for p in logic.phases]
-        # green phases = phases with a green and no yellow; keep order, drop duplicates
-        self.greens = []
-        for s in states:
-            if ("G" in s or "g" in s) and "y" not in s and s not in self.greens:
-                self.greens.append(s)
-        self.links = traci.trafficlight.getControlledLinks(tls_id)
-        self.n = len(self.links)
-
-        # internal state: a small state machine green -> yellow -> all red -> green
-        self.cur, self.next = 0, 0
-        self.stage, self.timer = "green", 0
-        self.decisions = []          # one record per phase change (for the safety check)
-        self._green_started = 0.0
-        traci.trafficlight.setRedYellowGreenState(tls_id, self.greens[0])
+        greens = extract_green_phases([p.state for p in logic.phases])
+        links = traci.trafficlight.getControlledLinks(tls_id)
+        movements = build_phase_movements(greens, links, exit_edges=exit_edges)
+        sm = SignalStateMachine(greens, vert_min=min_green, jaune=yellow, tout_rouge=all_red)
+        self._controller = MaxPressureController("I1", tls_id, sm, movements)
+        self._lanes = sorted({
+            lane
+            for phase_moves in movements
+            for m in phase_moves
+            for lane in ((m.lane_in, m.lane_out) if m.lane_out else (m.lane_in,))
+        })
+        traci.trafficlight.setRedYellowGreenState(tls_id, sm.current_sumo_state)
 
     @property
     def label(self):
-        """Current state of the agent, e.g. 'green:0', 'yellow:0', 'allred:0'."""
-        return f"{self.stage}:{self.cur}"
+        return self._controller.label
 
-    def _queue(self, lane):
-        return traci.lane.getLastStepHaltingNumber(lane)
-
-    def pressures(self):
-        """Pressure of each green phase = sum over its movements of (in-queue - out-queue)."""
-        q = {}
-        result = []
-        for state in self.greens:
-            p = 0
-            for i, ch in enumerate(state):
-                if ch in "Gg":
-                    for (lane_in, lane_out, _via) in self.links[i]:
-                        for lane in (lane_in, lane_out):
-                            if lane not in q:
-                                q[lane] = self._queue(lane)
-                        p += q[lane_in] - q[lane_out]
-            result.append(p)
-        return result
+    @property
+    def decisions(self):
+        return self._controller.decisions
 
     def decide(self, t):
-        """Called once per simulated second, before the simulation advances."""
-        self.timer += 1
-        if self.stage == "green":
-            if self.timer >= self.min_green:
-                p = self.pressures()
-                best = max(range(len(p)), key=lambda k: (p[k], k == self.cur))
-                if self.timer >= self.max_green and best == self.cur:
-                    others = [k for k in range(len(p)) if k != self.cur]
-                    best = max(others, key=lambda k: p[k]) if others else self.cur
-                if best != self.cur:
-                    self.next = best
-                    self.stage, self.timer = "yellow", 0
-                    traci.trafficlight.setRedYellowGreenState(
-                        self.tls, self.greens[self.cur].replace("G", "y").replace("g", "y"))
-                    self.decisions.append({
-                        "t": t, "from": self.cur, "to": best, "pressures": p,
-                        "green_duration": t - self._green_started})
-        elif self.stage == "yellow" and self.timer >= self.yellow:
-            self.stage, self.timer = "allred", 0
-            traci.trafficlight.setRedYellowGreenState(self.tls, "r" * self.n)
-        elif self.stage == "allred" and self.timer >= self.all_red:
-            self.stage, self.timer = "green", 0
-            self.cur = self.next
-            self._green_started = t
-            traci.trafficlight.setRedYellowGreenState(self.tls, self.greens[self.cur])
+        queues = {lane: traci.lane.getLastStepHaltingNumber(lane) for lane in self._lanes}
+        state, _ = self._controller.decide(t, queues)
+        traci.trafficlight.setRedYellowGreenState(self.tls, state)

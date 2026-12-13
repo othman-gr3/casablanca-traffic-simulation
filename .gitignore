@@ -4,6 +4,12 @@ __pycache__/
 .venv/
 venv/
 
+# Java and frontend build outputs
+backend/target/
+gateway/target/
+frontend/node_modules/
+frontend/dist/
+
 # Local configuration and credentials
 .env
 .env.*
@@ -21,3 +27,6 @@ simulation/stop_*.flag
 .idea/
 .DS_Store
 Thumbs.db
+
+**/target/
+

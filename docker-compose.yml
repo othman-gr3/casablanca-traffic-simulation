@@ -4,13 +4,14 @@ services:
     container_name: kafka
     ports:
       - "9092:9092"
+      - "29092:29092"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_LISTENERS: PLAINTEXT://:9092,PLAINTEXT_HOST://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
@@ -28,6 +29,111 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-traffic}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pfa} -d ${POSTGRES_DB:-traffic}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  simulation:
+    build:
+      context: .
+      dockerfile: simulation/Dockerfile
+    container_name: traffic-simulation
+    working_dir: /app/simulation
+    command: python -m uvicorn api:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+    environment:
+      SUMO_HOME: /usr/share/sumo
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    depends_on:
+      - kafka
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  tracker:
+    build:
+      context: .
+      dockerfile: simulation/Dockerfile
+    container_name: traffic-tracker
+    working_dir: /app/simulation
+    command: python tracking_service.py --bootstrap kafka:9092
+    depends_on:
+      - kafka
+
+  supervision:
+    build:
+      context: .
+      dockerfile: simulation/Dockerfile
+    container_name: traffic-supervision
+    working_dir: /app/simulation
+    command: python supervision_service.py --bootstrap kafka:9092
+    depends_on:
+      - kafka
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: traffic-manager
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/traffic
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-pfa}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your local .env file}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      SIMULATION_API_URL: http://simulation:8000
+      SCENARIOS_DIR: /app/scenarios
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in your local .env file (at least 32 characters)}
+    volumes:
+      - ./simulation/scenarios:/app/scenarios:ro
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8080'"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+    depends_on:
+      kafka:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      simulation:
+        condition: service_started
+    restart: on-failure
+
+  gateway:
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
+    container_name: traffic-gateway
+    ports:
+      - "8080:8080"
+    environment:
+      MANAGER_SERVICE_URL: http://backend:8080
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-*}
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8080'"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  frontend:
+    build:
+      context: frontend
+      dockerfile: Dockerfile
+    container_name: traffic-dashboard
+    ports:
+      - "3000:80"
+    depends_on:
+      gateway:
+        condition: service_healthy
 
 volumes:
   pgdata:

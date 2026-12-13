@@ -9,7 +9,8 @@ Usage:
 import argparse
 import json
 
-TOPIC = "traffic.metrics"
+LEGACY_TOPIC = "traffic.metrics"
+TOPIC_OBSERVATIONS = "vehicle.observations"
 
 
 def from_file(path):
@@ -18,10 +19,10 @@ def from_file(path):
             yield json.loads(line)
 
 
-def from_kafka(servers):
+def from_kafka(servers, topic):
     from kafka import KafkaConsumer
     consumer = KafkaConsumer(
-        TOPIC,
+        topic,
         bootstrap_servers=servers,
         auto_offset_reset="earliest",
         enable_auto_commit=False,
@@ -48,9 +49,25 @@ def convert(events, out_path, run_id=None):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--file", help="read a dry-run file instead of Kafka")
-    p.add_argument("--bootstrap", default="localhost:9092")
+    p.add_argument("--bootstrap", default="localhost:29092")
     p.add_argument("--run-id", type=int, help="keep only this run")
     p.add_argument("--out", default="vehicle_events.jsonl")
+    p.add_argument("--topic", default=TOPIC_OBSERVATIONS,
+                   help="Kafka topic to read (default: vehicle.observations)")
     a = p.parse_args()
-    source = from_file(a.file) if a.file else from_kafka(a.bootstrap)
-    convert(source, a.out, a.run_id)
+    source = from_file(a.file) if a.file else from_kafka(a.bootstrap, a.topic)
+    if a.topic == TOPIC_OBSERVATIONS:
+        with open(a.out, "w") as out:
+            for ev in source:
+                if a.run_id is not None and ev.get("run_id") != a.run_id:
+                    continue
+                out.write(json.dumps({
+                    "t": ev["t"],
+                    "veh": ev["vehicle_id"],
+                    "x": ev.get("position"),
+                    "speed": ev["speed"],
+                    "wait": ev["waiting_time"],
+                }) + "\n")
+        print(f"Converted observations -> {a.out}")
+    else:
+        convert(source, a.out, a.run_id)
