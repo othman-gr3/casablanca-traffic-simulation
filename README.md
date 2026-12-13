@@ -1,256 +1,263 @@
-# Casablanca Traffic Simulation
+# Régulation intelligente du trafic — Casablanca
 
-A SUMO-based traffic simulation for a Casablanca boulevard and signalized
-intersection. The Python tools compare fixed-time signals with an adaptive
-Max-Pressure controller, stream per-second traffic measurements to Kafka (or
-to a local JSONL file), and analyze vehicle speeds, stops, and waiting times.
+Plateforme pédagogique de simulation et d’analyse du trafic à Casablanca. Elle exécute des scénarios SUMO avec deux stratégies de feux — **Feu fixe** et **Max-Pressure** — puis permet de suivre et comparer leurs résultats. Le trafic est simulé ; il ne s’agit pas de circulation réelle en direct.
 
-**GitHub description:** SUMO-based Casablanca traffic simulation with adaptive
-Max-Pressure signal control, Kafka event streaming, FastAPI run controls, and
-offline traffic analytics.
+## Sommaire
 
-## What is implemented
+- [Objectif et fonctionnalités](#objectif-et-fonctionnalités)
+- [Architecture](#architecture)
+- [Parcours d’une simulation](#parcours-dune-simulation)
+- [Comptes et activité](#comptes-et-activité)
+- [Technologies](#technologies)
+- [Installation avec Docker](#installation-avec-docker)
+- [Développement local](#développement-local)
+- [API et événements Kafka](#api-et-événements-kafka)
+- [Organisation du code](#organisation-du-code)
+- [Vérifications](#vérifications)
+- [Limites connues](#limites-connues)
+- [Attribution](#attribution)
 
-- **SUMO scenario:** OpenStreetMap-derived road network and configurable
-  eastbound, westbound, and side-road vehicle flows.
-- **Signal control:** SUMO's configured signal program (`FIXED`) or a Python
-  Max-Pressure agent (`MAXPRESSURE`) with green, yellow, and all-red stages.
-- **Event publishing:** One event per simulated second, split across
-  `simulation.events`, `vehicle.observations`, `intersection.state`, and
-  `signal.decisions`. The legacy `traffic.metrics` event remains available for
-  backward compatibility.
-- **Run-control API:** FastAPI endpoints to start, stop, and check a simulation.
-- **Tracking service:** Kafka-based vehicle trajectory and indicator processing
-  on `vehicle.indicators`, including stops, waiting, travel time, and flow.
-- **API gateway:** Spring Cloud Gateway routes manager requests and provides
-  browser CORS. Analysts create accounts and each account sees its own runs and
-  campaigns; there are no role levels.
-- **Supervision:** Python Kafka consumer applies corridor speed and phase-change
-  thresholds, publishing versioned events to `supervision.alerts`.
-- **Manager:** Spring Boot 4.2 REST and STOMP WebSocket service
-  with PostgreSQL history.
-- **Dashboard:** React 19, MUI 7, and Plotly live and history visualization.
-- **Local infrastructure:** Docker Compose configuration for all core services.
+## Objectif et fonctionnalités
 
-## Architecture and current scope
+L’objectif est d’étudier comment différentes commandes de feux influencent la circulation simulée d’un réseau de Casablanca. Chaque expérience utilise un scénario, un mode, une graine aléatoire et une durée simulée. La graine sert à rejouer des conditions comparables. Pour une comparaison contrôlée, conserver le même scénario, la même graine et la même durée, puis ne changer que le mode.
 
-```text
-SUMO + TraCI
-  -> FastAPI start/stop/status
-  -> FIXED or Max-Pressure
-  -> split Kafka topics
-        simulation.events
-        vehicle.observations
-        intersection.state
-        signal.decisions
-             |
-             +--> tracking service
-             |      -> vehicle.indicators
-             |
-             +--> supervision service
-             |      -> supervision.alerts
-             |
-             +--> Spring Cloud Gateway :8080
-                    -> Spring Boot manager :8080
-                    -> PostgreSQL
-                    -> WebSocket
-                         -> React 19 + MUI + Plotly dashboard
+L’application propose :
+
+- **Lancement et direct** : choix du scénario, du mode et de la graine ; démarrage/arrêt ; carte, phases, files, vitesse, attente et débit.
+- **Analyse véhicule** : observations et indicateurs de trajectoire, vitesse et attente.
+- **Historique** : liste paginée des simulations du compte, filtres et réouverture des analyses.
+- **Comparaison** : analyse des écarts entre simulations admissibles.
+- **Campagne** : exécutions multiples et statistiques agrégées disponibles.
+- **Activité** : journal de création du compte, connexion réussie et déconnexion explicite.
+
+Les unités sont indiquées dans l’interface : vitesse en m/s, distance en m, attente et durée en s, débit en véhicules/min. **Temps simulé (s)** désigne l’horloge de SUMO, pas le temps réel écoulé devant l’écran. Une seule simulation peut être active à la fois.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  UI[React dashboard\nMUI · Plotly · Leaflet] -->|HTTP| GW[Spring Cloud Gateway\nport 8080]
+  UI <-->|STOMP WebSocket| GW
+  GW --> BE[Spring Boot manager]
+  BE --> DB[(PostgreSQL)]
+  BE -->|contrôle start/stop/status| API[FastAPI]
+  API --> SIM[SUMO + TraCI]
+  SIM --> CTRL[Feu fixe ou Max-Pressure]
+  CTRL --> PUB[Publication d’événements]
+  PUB --> K[(Apache Kafka)]
+  K --> BE
+  K --> TRACK[Service de suivi]
+  TRACK -->|vehicle.indicators| K
+  K --> SUP[Service de supervision]
+  SUP -->|supervision.alerts| K
 ```
 
-Analysts can create an account or sign in to the dashboard. The manager issues
-short-lived signed access tokens, hashes passwords before storage, associates
-simulations and campaigns with their owner, and checks ownership for history,
-analysis, comparisons, campaigns, and STOMP subscriptions. All accounts have the
-same permissions. The first registered account adopts existing unassigned
-history; later accounts only see their own data. The dashboard uses STOMP for
-simulation observations, intersection state, and indicators.
-
-## Project layout
-
-| Path | Purpose |
+| Service Compose | Rôle |
 | --- | --- |
-| `docker-compose.yml` | Starts Kafka, PostgreSQL, simulation, tracker, supervision, gateway, manager, and dashboard. |
-| `.env.example` | Template for local database and authentication settings; copy to `.env`. |
-| `requirements.txt` | Python packages used by the API, Kafka publisher, and analysis. |
-| `simulation/casablanca.sumocfg` | SUMO run configuration, network/route references, time range, and random seed. |
-| `simulation/map.osm` | OpenStreetMap source data for the area. |
-| `simulation/net_raw.net.xml` | SUMO network generated from the OSM data. |
-| `simulation/speed.edg.xml` | Speed overrides used when building the final SUMO network. |
-| `simulation/net.net.xml` | Final SUMO network used by the scenario. |
-| `simulation/flows.rou.xml` | Vehicle type and traffic flow definitions. |
-| `simulation/agent.py` | Max-Pressure traffic signal controller. |
-| `simulation/sim_publisher.py` | Runs SUMO and publishes or writes simulation events. |
-| `simulation/api.py` | FastAPI start, stop, and status endpoints. |
-| `simulation/kafka_to_jsonl.py` | Converts Kafka or dry-run events to the tracker input format. |
-| `simulation/tracker.py` | Computes vehicle metrics and creates analysis outputs. |
-| `simulation/tracking_service.py` | Kafka tracking service that publishes `vehicle.indicators`. |
-| `simulation/supervision_service.py` | Consumes intersection and decision events and publishes corridor alerts. |
-| `simulation/monitor.py` | Standalone SUMO monitoring and plotting script. |
-| `backend/` | Spring Boot 4.2 manager, REST/WebSocket API, Kafka consumers, and JPA persistence. |
-| `gateway/` | Spring Cloud Gateway service routes. |
-| `frontend/` | React 19 + TypeScript + MUI 7 + Plotly dashboard. |
+| `frontend` | Interface React, visualisations et connexion STOMP. |
+| `gateway` | Point d’entrée du navigateur, routage et CORS. |
+| `backend` | API, authentification, contrôle d’accès, Kafka, STOMP et persistance. |
+| `simulation` | API FastAPI qui lance et contrôle SUMO/TraCI. |
+| `kafka` | Transport des événements entre les services. |
+| `tracker` | Calcul d’indicateurs par véhicule depuis les observations. |
+| `supervision` | Détection de seuils et publication d’alertes. |
+| `postgres` | Stockage durable des comptes, simulations et résultats. |
 
-Generated event logs, CSV reports, PNG plots, simulation logs, local environment
-files, and Python caches are excluded from Git. Run the scripts to recreate
-those outputs locally.
+Dans Compose, l’interface est sur `http://localhost:3000`, la passerelle sur `http://localhost:8080` et l’API simulation est accessible aux services à `http://simulation:8000`.
 
-## Requirements
+## Parcours d’une simulation
 
-- Python 3.10 or newer
-- Eclipse SUMO, including `sumo` (and optionally `sumo-gui`)
-- Docker Desktop with Docker Compose, if using Kafka/PostgreSQL
-- Java 17 or newer and Maven 3.9+, if building/running the Spring services locally
-- SUMO's Python tools available via the `SUMO_HOME` environment variable
+```mermaid
+sequenceDiagram
+  actor Analyste
+  participant UI as React
+  participant GW as Gateway
+  participant BE as Manager Spring
+  participant SUMO as FastAPI / SUMO
+  participant K as Kafka
+  participant DB as PostgreSQL
+  Analyste->>UI: choisit scénario, mode, graine
+  UI->>GW: POST /api/simulations avec jeton
+  GW->>BE: transmet la requête
+  BE->>DB: crée l’exécution et son propriétaire
+  BE->>SUMO: démarre le scénario
+  SUMO->>K: publie observations, états et fin
+  K->>BE: transmet les événements
+  BE->>DB: persiste les résultats
+  BE-->>UI: diffuse les canaux STOMP
+  UI-->>Analyste: met à jour carte, courbes et tableaux
+```
 
-### Set up Python and SUMO (Windows PowerShell)
+## Comptes et activité
 
-From the project root:
+Les utilisateurs créent un compte Analyste ou se connectent. Les mots de passe sont hachés côté serveur. Après connexion, le backend remet un jeton signé à durée limitée ; l’interface le conserve dans `sessionStorage`. Tous les comptes ont les mêmes droits : il n’y a pas de rôles administrateur dans cette application.
+
+Chaque simulation et campagne a un propriétaire. Les endpoints d’historique, d’analyse et les abonnements WebSocket vérifient la propriété. Le premier compte créé récupère les anciennes exécutions et campagnes sans propriétaire ; les comptes ultérieurs voient leurs propres données.
+
+La page **Activité** consulte `GET /api/activity` et affiche les entrées personnelles de la table PostgreSQL `analyst_activity` :
+
+| Événement | Signification |
+| --- | --- |
+| `ACCOUNT_CREATED` | Compte créé avec succès. |
+| `LOGIN` | Connexion réussie. |
+| `LOGOUT` | Déconnexion explicite depuis l’application. |
+
+Les événements anciens ne sont pas reconstruits. Les tentatives de connexion échouées, les actions de simulation et toutes les expirations de session ne sont pas encore consignées. Il n’existe pas de vue administrateur des journaux de tous les comptes.
+
+## Technologies
+
+- SUMO et TraCI ; Python et FastAPI.
+- Apache Kafka.
+- Java, Spring Boot, Spring Cloud Gateway, Spring Data JPA et WebSocket/STOMP.
+- PostgreSQL.
+- React 19, TypeScript, Vite, Material UI, Plotly.js et Leaflet.
+- Docker Compose.
+
+Les dépendances sont listées dans `requirements.txt`, les fichiers Maven `pom.xml`, et `frontend/package.json`/`package-lock.json`.
+
+## Installation avec Docker
+
+Prérequis : Docker Desktop et Docker Compose. À la racine du dépôt, dans PowerShell :
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Modifiez `.env` pour définir un vrai mot de passe PostgreSQL et un secret JWT aléatoire d’au moins 32 caractères. Ne partagez pas et ne commitez jamais `.env`.
+
+```env
+POSTGRES_USER=pfa
+POSTGRES_PASSWORD=un-mot-de-passe-local-solide
+POSTGRES_DB=traffic
+JWT_SECRET=remplacer-par-au-moins-32-caracteres-aleatoires
+CORS_ALLOWED_ORIGINS=http://localhost:3000
+```
+
+Construisez et démarrez les services :
+
+```powershell
+docker compose up -d --build
+docker compose ps
+```
+
+Ouvrez [http://localhost:3000](http://localhost:3000), créez votre compte, puis lancez une simulation. Le premier démarrage construit les images ; attendez que les services soient prêts.
+
+Logs et arrêt :
+
+```powershell
+docker compose logs --tail 200 backend
+docker compose logs --tail 200 simulation
+docker compose logs --tail 200 gateway
+docker compose down
+```
+
+`docker compose down` conserve le volume PostgreSQL. `docker compose down -v` supprime également les données persistantes locales.
+
+## Développement local
+
+### Interface
+
+```powershell
+Copy-Item frontend/.env.example frontend/.env.local
+cd frontend
+npm ci
+npm run dev
+```
+
+Vite sert l’interface en développement et relaie les requêtes API/WebSocket selon `frontend/vite.config.ts`. L’URL du service peut être définie dans `frontend/.env.local`. Pour construire : `npm run build`.
+
+### Python et SUMO
+
+Prérequis : Python 3.10+, SUMO avec `sumo` et `SUMO_HOME` configuré. À la racine :
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-```
-
-Set `SUMO_HOME` to your SUMO installation directory (adjust the path to your
-installation). The scripts add its `tools` directory so Python can import
-TraCI.
-
-```powershell
 $env:SUMO_HOME = "C:\Program Files (x86)\Eclipse\Sumo"
 $env:Path = "$env:SUMO_HOME\bin;$env:Path"
 ```
 
-## Run a simulation
-
-### Local dry run (no Kafka required)
-
-From the `simulation` folder:
+Adaptez le chemin à votre installation. Les scénarios et leurs flux sont dans `simulation/scenarios/`. L’API de contrôle peut être démarrée depuis `simulation/` :
 
 ```powershell
-python sim_publisher.py --cfg casablanca.sumocfg --steps 600 --run-id 1 --controller MAXPRESSURE --dry-run events_dry.jsonl
-python tracking_service.py --file events_dry.vehicle_observations.jsonl --out vehicle_indicators.jsonl
+python -m uvicorn api:app --host 0.0.0.0 --port 8000
 ```
 
-The offline tracker writes JSON indicators to `vehicle_indicators.jsonl`.
-`tracker.py` remains available for the earlier CSV and PNG analysis workflow.
+Sa documentation interactive est sur `http://localhost:8000/docs`. Elle expose `POST /start`, `POST /stop` et `GET /status`.
 
-### Kafka-backed run
+Un parcours Kafka indépendant de l’application web peut être exploité avec `simulation/sim_publisher.py`, `simulation/kafka_to_jsonl.py` et `simulation/tracker.py`. Les scripts acceptent `--help` pour les options.
 
-1. In the project root, copy `.env.example` to `.env`, set a strong local
-   `POSTGRES_PASSWORD`, and replace `JWT_SECRET` with a random secret of at least
-   32 characters. Do not commit `.env`.
-2. Start the supporting services:
+## API et événements Kafka
 
-   ```powershell
-   docker compose up -d --build
-   ```
+Les principales routes applicatives sont exposées sous `/api` par la passerelle :
 
-3. Open <http://localhost:3000> and use the dashboard. The gateway is available
-   at <http://localhost:8080>.
+| Méthode et route | Utilité |
+| --- | --- |
+| `POST /api/auth/register` | Créer un compte. |
+| `POST /api/auth/login` | Se connecter et recevoir un jeton. |
+| `GET /api/auth/me` | Lire le compte courant. |
+| `GET /api/activity?page=0&size=20` | Lire le journal personnel. |
+| `POST /api/activity/logout` | Enregistrer une déconnexion explicite. |
+| `GET /api/scenarios` | Lister les scénarios. |
+| `POST /api/simulations` | Démarrer une simulation. |
+| `GET /api/simulations?page=0&size=20` | Lire l’historique paginé du compte. |
+| `POST /api/simulations/{id}/stop` | Arrêter une simulation autorisée. |
+| `GET /api/comparisons?firstId=…&secondId=…` | Comparer deux exécutions. |
+| `GET` / `POST /api/campaigns` | Consulter ou créer des campagnes. |
 
-4. From the `simulation` folder, run the publisher without `--dry-run`:
+Les endpoints protégés attendent `Authorization: Bearer <jeton>`. Les principaux sujets Kafka :
 
-   ```powershell
-   python sim_publisher.py --cfg casablanca.sumocfg --steps 600 --run-id 1 --controller FIXED
-   ```
+| Sujet | Données |
+| --- | --- |
+| `simulation.events` | Événements de début, fin et état du run. |
+| `vehicle.observations` | Positions, vitesses, attentes et sorties. |
+| `intersection.state` | Phases des feux, files et mesures d’intersection. |
+| `signal.decisions` | Décisions et changements de phase. |
+| `vehicle.indicators` | Résultats calculés par le tracker. |
+| `supervision.alerts` | Alertes émises par la supervision. |
 
-6. Read the Kafka events into an analysis file:
+Le tableau de bord utilise STOMP sur `/ws` pour recevoir l’activité d’une simulation. Le service de supervision produit notamment une alerte si la vitesse moyenne du boulevard passe sous 5 m/s, ou lorsque l’activité Max-Pressure dépasse quatre changements/décisions sur une fenêtre de 60 secondes simulées. Le débit repose sur les sorties de véhicules par fenêtre de 60 secondes ; toute extrapolation horaire est une estimation.
 
-   ```powershell
-   python kafka_to_jsonl.py --run-id 1 --out vehicle_events.jsonl
-   python tracker.py --events vehicle_events.jsonl
-   ```
+## Organisation du code
 
-The Kafka consumer waits for five seconds of silence before it exits. Use the
-same run ID to select the events from a specific simulation.
-
-### Run the control API
-
-From the `simulation` folder, start the API:
-
-```powershell
-python -m uvicorn api:app --port 8000
+```text
+.
+├── backend/                  # API Spring, auth, STOMP, Kafka, base de données
+├── frontend/                 # Application React et visualisations
+├── gateway/                  # Passerelle Spring Cloud Gateway
+├── simulation/
+│   ├── api.py                # Contrôle FastAPI
+│   ├── sim_publisher.py      # SUMO et publication des événements
+│   ├── signal_control.py     # Stratégies de contrôle des feux
+│   ├── tracking_service.py   # Indicateurs des véhicules
+│   ├── supervision_service.py# Alertes sur la circulation simulée
+│   └── scenarios/            # Scénarios Casablanca et fichiers de flux
+├── docker-compose.yml        # Infrastructure de développement
+├── requirements.txt          # Dépendances Python
+└── .env.example              # Modèle de configuration local
 ```
 
-Interactive API documentation is available at <http://localhost:8000/docs>.
-The API provides:
-
-- `POST /start` — start a run; request fields include `run_id`, `controller`,
-  `steps`, `delay`, and `dry_run`.
-- `POST /stop` — request a clean stop.
-- `GET /status` — check the current or most recent run.
-
-For example, start a local dry run from another PowerShell window:
-
-```powershell
-Invoke-RestMethod -Uri http://localhost:8000/start -Method Post `
-  -ContentType "application/json" `
-  -Body '{"run_id":1,"controller":"MAXPRESSURE","steps":600,"dry_run":true}'
-```
-
-## Kafka event contracts
-
-Every split-topic event uses `schema_version: 1`, `event_type`, `run_id`,
-`intersection_id`, and `t`.
-
-- `simulation.events`: `simulation.started` and `simulation.finished` with
-  status, controller, requested steps, and completed steps.
-- `vehicle.observations`: `position` observations and a final `exit`
-  observation for each vehicle.
-- `intersection.state`: traffic-light phase, boulevard mean speed, and road
-  queue/speed/wait data.
-- `signal.decisions`: old and new phase numbers, Max-Pressure values, and green
-  duration.
-- `vehicle.indicators`: per-vehicle travel time, stops, waiting time, mean speed,
-  speed curves, and 60-second flow indicators.
-- `supervision.alerts`: threshold alerts with schema version, run/intersection
-  identifiers, simulation time, severity, type, message, and idempotency key.
-
-The supervision service emits `LOW_BOULEVARD_SPEED` when mean speed is below
-5 m/s, and `FREQUENT_PHASE_CHANGES` when at least four Max-Pressure decisions
-or phase changes occur in its rolling 60-second simulation-time window. Each
-threshold transition emits one alert; it re-arms after the condition clears.
-
-## Service build checks
-
-The manager uses PostgreSQL in Compose and H2 for Java tests. Focused checks
-from the repository root:
+## Vérifications
 
 ```powershell
 mvn -f gateway/pom.xml test
 mvn -f backend/pom.xml test
-python -m unittest discover -s simulation -p "test_supervision_service.py"
+python -m unittest discover -s simulation -p "test_*.py"
 cd frontend
+npm ci
 npm run build
 ```
 
-Flow is calculated as the number of vehicles whose explicit `exit`
-observation falls in a 60-second tumbling window. The `hourly_equivalent`
-field extrapolates that window to 60 minutes; it is a rate estimate, not a
-measured hourly flow.
+Contrôles manuels : créer un compte, se déconnecter/reconnecter et vérifier **Activité** ; lancer chaque mode sur le même scénario/graine ; contrôler carte, files et unités ; rouvrir les analyses et essayer une comparaison de runs terminés et complets ; créer une campagne et consulter ses statistiques.
 
-## Traffic analysis
+## Limites connues
 
-`tracker.py` expects one JSON object per line with vehicle ID (`veh`), time
-(`t`), boulevard position (`x`), speed, and waiting time. It can filter the
-analysis by warm-up period, vehicle, stop-line position, and time window:
+- Cette plateforme est une simulation, elle n’est pas connectée à des feux ni capteurs réels.
+- Le journal d’activité ne contient actuellement que création de compte, connexions réussies et déconnexions explicites.
+- Une durée affichée comme atteinte ne garantit pas à elle seule que l’exécution est marquée complète : cette décision dépend aussi des événements/compteurs attendus reçus.
+- Aucune licence n’a encore été choisie pour le code du projet.
 
-```powershell
-python tracker.py --events vehicle_events.jsonl --warmup 300 --window 600 1000
-```
+## Attribution
 
-Use `--help` on the scripts for all command-line options. The `monitor.py`
-script is a separate direct-SUMO monitoring workflow; it writes road and
-boulevard metrics and `metrics.png`.
-
-## OpenStreetMap attribution
-
-The scenario's `map.osm` data is from OpenStreetMap and is available under the
-Open Database License (ODbL). © OpenStreetMap contributors.
-<https://www.openstreetmap.org/copyright>
-
-## License
-
-No license has been selected for the project code yet. Unless a license is
-added, the code is subject to the applicable default copyright rules.
+Le réseau utilise des données OpenStreetMap, soumises à l’Open Database License (ODbL). © OpenStreetMap contributors — [copyright et attribution](https://www.openstreetmap.org/copyright).
