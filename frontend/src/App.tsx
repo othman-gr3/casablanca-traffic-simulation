@@ -11,6 +11,7 @@ import { trafficApi, type AnalystAccount, type AuthResponse, type SimulationRun 
 import TrafficLogo from "./components/TrafficLogo";
 import AuthPage from "./pages/AuthPage";
 import ActivityPage from "./pages/ActivityPage";
+import AdminPage from "./pages/AdminPage";
 
 function activeTab(pathname: string): string {
   if (pathname.startsWith("/analysis")) return "/analysis";
@@ -18,6 +19,7 @@ function activeTab(pathname: string): string {
   if (pathname.startsWith("/comparison")) return "/comparison";
   if (pathname.startsWith("/campaigns")) return "/campaigns";
   if (pathname.startsWith("/activity")) return "/activity";
+  if (pathname.startsWith("/admin")) return "/admin";
   return "/";
 }
 
@@ -100,6 +102,7 @@ export default function App() {
             <Tab label="Comparaison" title="Comparer deux simulations terminées, complètes et réalisées dans les mêmes conditions." value="/comparison" component={RouterLink} to="/comparison" />
             <Tab label="Campagne" title="Lancer plusieurs simulations et consulter les moyennes et écarts-types." value="/campaigns" component={RouterLink} to="/campaigns" />
             <Tab label="Activité" title="Consulter les événements enregistrés pour ce compte." value="/activity" component={RouterLink} to="/activity" />
+            {analyst.role === "ADMIN" && <Tab label="Administration" title="Consulter les comptes et leur activité." value="/admin" component={RouterLink} to="/admin" />}
           </Tabs>
           <Stack direction="row" spacing={1} alignItems="center">
             <Typography variant="body2" color="text.secondary">{analyst.displayName}</Typography>
@@ -148,6 +151,7 @@ export default function App() {
           <Route path="/comparison" element={<ComparisonPage />} />
           <Route path="/campaigns" element={<CampaignsPage />} />
           <Route path="/activity" element={<ActivityPage />} />
+          <Route path="/admin" element={analyst.role === "ADMIN" ? <AdminPage /> : <Navigate to="/" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes></ErrorBoundary>
       </Container>

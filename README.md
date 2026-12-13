@@ -29,6 +29,7 @@ L’application propose :
 - **Comparaison** : analyse des écarts entre simulations admissibles.
 - **Campagne** : exécutions multiples et statistiques agrégées disponibles.
 - **Activité** : journal de création du compte, connexion réussie et déconnexion explicite.
+- **Administration** : consultation des comptes Analyste et du journal global, uniquement pour le compte administrateur configuré.
 
 Les unités sont indiquées dans l’interface : vitesse en m/s, distance en m, attente et durée en s, débit en véhicules/min. **Temps simulé (s)** désigne l’horloge de SUMO, pas le temps réel écoulé devant l’écran. Une seule simulation peut être active à la fois.
 
@@ -90,11 +91,13 @@ sequenceDiagram
 
 ## Comptes et activité
 
-Les utilisateurs créent un compte Analyste ou se connectent. Les mots de passe sont hachés côté serveur. Après connexion, le backend remet un jeton signé à durée limitée ; l’interface le conserve dans `sessionStorage`. Tous les comptes ont les mêmes droits : il n’y a pas de rôles administrateur dans cette application.
+Les utilisateurs créent un compte ou se connectent. Les mots de passe sont hachés côté serveur. Après connexion, le backend remet un jeton signé à durée limitée ; l’interface le conserve dans `sessionStorage`. Le rôle **Administrateur** est accordé à l’adresse définie par `ADMIN_EMAIL` ; tous les autres comptes ont le rôle **Analyste**. Ce rôle est calculé par le backend à partir de la configuration, et n’est pas modifiable depuis l’interface.
+
+Pour créer l’administrateur, définissez `ADMIN_EMAIL` dans le fichier `.env` à la racine, puis créez un compte dans l’application avec cette même adresse e-mail. Si l’application tourne déjà, recréez le backend pour appliquer la configuration : `docker compose up -d --build backend`. Connectez-vous avec ce compte : l’onglet **Administration** apparaît alors. Gardez l’accès à cette adresse e-mail et à son mot de passe ; la configuration seule ne crée pas de compte.
 
 Chaque simulation et campagne a un propriétaire. Les endpoints d’historique, d’analyse et les abonnements WebSocket vérifient la propriété. Le premier compte créé récupère les anciennes exécutions et campagnes sans propriétaire ; les comptes ultérieurs voient leurs propres données.
 
-La page **Activité** consulte `GET /api/activity` et affiche les entrées personnelles de la table PostgreSQL `analyst_activity` :
+La page **Activité** consulte `GET /api/activity` et affiche les entrées personnelles de la table PostgreSQL `analyst_activity`. La page **Administration** (routes `GET /api/admin/users` et `GET /api/admin/activity`) expose la liste des comptes et le journal paginé de tous les comptes à l’administrateur uniquement. Le backend vérifie le rôle sur chaque requête ; masquer l’onglet côté interface n’est pas la protection d’accès.
 
 | Événement | Signification |
 | --- | --- |
@@ -102,7 +105,7 @@ La page **Activité** consulte `GET /api/activity` et affiche les entrées perso
 | `LOGIN` | Connexion réussie. |
 | `LOGOUT` | Déconnexion explicite depuis l’application. |
 
-Les événements anciens ne sont pas reconstruits. Les tentatives de connexion échouées, les actions de simulation et toutes les expirations de session ne sont pas encore consignées. Il n’existe pas de vue administrateur des journaux de tous les comptes.
+Les événements anciens ne sont pas reconstruits. Le journal consigne actuellement la création de compte, les connexions réussies et les déconnexions explicites. Les tentatives de connexion échouées, les actions de simulation et les expirations de session ne sont pas consignées ; il s’agit d’un journal d’activité applicatif limité, pas d’un audit de sécurité exhaustif.
 
 ## Technologies
 
@@ -199,6 +202,8 @@ Les principales routes applicatives sont exposées sous `/api` par la passerelle
 | `GET /api/auth/me` | Lire le compte courant. |
 | `GET /api/activity?page=0&size=20` | Lire le journal personnel. |
 | `POST /api/activity/logout` | Enregistrer une déconnexion explicite. |
+| `GET /api/admin/users` | Administrateur : lister les comptes et leurs rôles calculés. |
+| `GET /api/admin/activity?page=0&size=50` | Administrateur : lire le journal global paginé. |
 | `GET /api/scenarios` | Lister les scénarios. |
 | `POST /api/simulations` | Démarrer une simulation. |
 | `GET /api/simulations?page=0&size=20` | Lire l’historique paginé du compte. |

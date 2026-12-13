@@ -87,6 +87,7 @@ services:
       SIMULATION_API_URL: http://simulation:8000
       SCENARIOS_DIR: /app/scenarios
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in your local .env file (at least 32 characters)}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
     volumes:
       - ./simulation/scenarios:/app/scenarios:ro
     healthcheck:

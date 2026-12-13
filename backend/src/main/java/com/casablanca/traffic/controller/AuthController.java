@@ -22,6 +22,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -33,20 +34,23 @@ public class AuthController {
     private final SimulationRunRepository runs;
     private final CampaignRepository campaigns;
     private final ActivityLogRepository activity;
+    private final String adminEmail;
 
     public AuthController(AnalystAccountRepository accounts, PasswordHasher passwords, AuthTokenService tokens,
-                          SimulationRunRepository runs, CampaignRepository campaigns, ActivityLogRepository activity) {
+                          SimulationRunRepository runs, CampaignRepository campaigns, ActivityLogRepository activity,
+                          @Value("${app.admin-email:}") String adminEmail) {
         this.accounts = accounts;
         this.passwords = passwords;
         this.tokens = tokens;
         this.runs = runs;
         this.campaigns = campaigns;
         this.activity = activity;
+        this.adminEmail = adminEmail == null ? "" : adminEmail.trim().toLowerCase(Locale.ROOT);
     }
 
     public record RegisterRequest(String displayName, String email, String password) {}
     public record LoginRequest(String email, String password) {}
-    public record AnalystResponse(Long id, String displayName, String email) {}
+    public record AnalystResponse(Long id, String displayName, String email, String role) {}
     public record AuthResponse(String token, AnalystResponse analyst) {}
 
     @PostMapping("/register")
@@ -105,7 +109,8 @@ public class AuthController {
     }
 
     private AnalystResponse analyst(AnalystAccount account) {
-        return new AnalystResponse(account.getId(), account.getDisplayName(), account.getEmail());
+        String role = !adminEmail.isBlank() && adminEmail.equals(normalizeEmail(account.getEmail())) ? "ADMIN" : "ANALYST";
+        return new AnalystResponse(account.getId(), account.getDisplayName(), account.getEmail(), role);
     }
 
     private String normalizeEmail(String email) {

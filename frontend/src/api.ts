@@ -185,7 +185,9 @@ export interface AnalystAccount {
   id: number;
   displayName: string;
   email: string;
+  role: "ADMIN" | "ANALYST";
 }
+export interface AdminActivity { id:number; analystId:number; displayName:string; email:string; eventType:string; occurredAt:string; details:string | null }
 
 export interface AuthResponse {
   token: string;
@@ -222,6 +224,8 @@ export const trafficApi = {
   login: (payload: { email: string; password: string }) => client.post<AuthResponse>("/auth/login", payload),
   me: () => client.get<AnalystAccount>("/auth/me"),
   activity: (page=0,size=20) => client.get<PageResponse<ActivityLog>>("/activity", {params:{page,size}}),
+  adminActivity: (page=0,size=50) => client.get<PageResponse<AdminActivity>>("/admin/activity", {params:{page,size}}),
+  adminUsers: () => client.get<AnalystAccount[]>("/admin/users"),
   logout: () => client.post("/activity/logout"),
   scenarios: () => client.get<Scenario[]>("/scenarios"),
   topology: (id: string) => client.get<NetworkTopology>(`/scenarios/${encodeURIComponent(id)}/topology`),

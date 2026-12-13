@@ -4,6 +4,9 @@ server:
 auth:
   jwt-secret: ${JWT_SECRET:}
 
+app:
+  admin-email: ${ADMIN_EMAIL:}
+
 spring:
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://postgres:5432/traffic}
