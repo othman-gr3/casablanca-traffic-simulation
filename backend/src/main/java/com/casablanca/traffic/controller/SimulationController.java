@@ -1,6 +1,8 @@
 package com.casablanca.traffic.controller;
 
 import com.casablanca.traffic.auth.AnalystContext;
+import com.casablanca.traffic.auth.ActivityLog;
+import com.casablanca.traffic.auth.ActivityLogRepository;
 import com.casablanca.traffic.model.Campaign;
 import com.casablanca.traffic.model.Scenario;
 import com.casablanca.traffic.model.SimulationRun;
@@ -35,6 +37,7 @@ public class SimulationController {
     private final IntersectionStateRepository states;
     private final SignalDecisionRepository decisions;
     private final VehicleIndicatorRepository indicators;
+    private final ActivityLogRepository activity;
 
     public SimulationController(
             ScenarioCatalogService scenarios,
@@ -44,7 +47,8 @@ public class SimulationController {
             VehicleObservationRepository observations,
             IntersectionStateRepository states,
             SignalDecisionRepository decisions,
-            VehicleIndicatorRepository indicators) {
+            VehicleIndicatorRepository indicators,
+            ActivityLogRepository activity) {
         this.scenarios = scenarios;
         this.control = control;
         this.comparison = comparison;
@@ -53,6 +57,7 @@ public class SimulationController {
         this.states = states;
         this.decisions = decisions;
         this.indicators = indicators;
+        this.activity = activity;
     }
 
     public record LaunchSimulationRequest(
@@ -86,6 +91,7 @@ public class SimulationController {
     public ResponseEntity<SimulationRun> launch(@RequestBody LaunchSimulationRequest req) {
         if (req == null) throw new ValidationException("Les paramètres de lancement sont obligatoires");
         String mode = req.mode() != null ? req.mode() : req.controller();
+        Long analystId = AnalystContext.requireId();
         SimulationRun created = control.launch(
                 req.runId(),
                 req.scenarioId(),
@@ -94,13 +100,21 @@ public class SimulationController {
                 req.steps(),
                 req.delay(),
                 req.dryRun(),
-                AnalystContext.requireId());
+                analystId);
+        activity.save(new ActivityLog(analystId, "SIMULATION_STARTED",
+                "Simulation #%d lancée · scénario %s · mode %s · graine %s · durée demandée %s pas"
+                        .formatted(created.getRunId(), created.getScenarioId(), created.getController(),
+                                created.getSeed(), created.getStepsRequested())));
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
     @PostMapping("/simulations/{id}/stop")
     public SimulationRun stop(@PathVariable int id) {
-        return control.stopSimulation(id);
+        Long analystId = AnalystContext.requireId();
+        SimulationRun stopped = control.stopSimulation(id);
+        activity.save(new ActivityLog(analystId, "SIMULATION_STOPPED",
+                "Arrêt demandé pour la simulation #%d".formatted(stopped.getRunId())));
+        return stopped;
     }
 
     @GetMapping("/simulations")

@@ -28,7 +28,7 @@ L’application propose :
 - **Historique** : liste paginée des simulations du compte, filtres et réouverture des analyses.
 - **Comparaison** : analyse des écarts entre simulations admissibles.
 - **Campagne** : exécutions multiples et statistiques agrégées disponibles.
-- **Activité** : journal de création du compte, connexion réussie et déconnexion explicite.
+- **Activité** : journal de création du compte, connexion réussie, déconnexion explicite et lancement/arrêt de simulation.
 - **Administration** : consultation des comptes Analyste et du journal global, uniquement pour le compte administrateur configuré.
 
 Les unités sont indiquées dans l’interface : vitesse en m/s, distance en m, attente et durée en s, débit en véhicules/min. **Temps simulé (s)** désigne l’horloge de SUMO, pas le temps réel écoulé devant l’écran. Une seule simulation peut être active à la fois.
@@ -104,8 +104,10 @@ La page **Activité** consulte `GET /api/activity` et affiche les entrées perso
 | `ACCOUNT_CREATED` | Compte créé avec succès. |
 | `LOGIN` | Connexion réussie. |
 | `LOGOUT` | Déconnexion explicite depuis l’application. |
+| `SIMULATION_STARTED` | Simulation lancée, avec son identifiant, scénario, mode, graine et durée demandée. |
+| `SIMULATION_STOPPED` | Arrêt demandé pour une simulation. |
 
-Les événements anciens ne sont pas reconstruits. Le journal consigne actuellement la création de compte, les connexions réussies et les déconnexions explicites. Les tentatives de connexion échouées, les actions de simulation et les expirations de session ne sont pas consignées ; il s’agit d’un journal d’activité applicatif limité, pas d’un audit de sécurité exhaustif.
+Les événements anciens ne sont pas reconstruits. Les tentatives de connexion échouées, la fin naturelle d’une simulation et les expirations de session ne sont pas consignées ; il s’agit d’un journal d’activité applicatif limité, pas d’un audit de sécurité exhaustif.
 
 ## Technologies
 
