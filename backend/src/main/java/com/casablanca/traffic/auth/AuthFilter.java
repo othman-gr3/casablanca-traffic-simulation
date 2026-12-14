@@ -12,34 +12,29 @@ import java.io.IOException;
 @Component
 public class AuthFilter extends OncePerRequestFilter {
     private final AuthTokenService tokens;
-    private final AnalystAccountRepository accounts;
 
-    public AuthFilter(AuthTokenService tokens, AnalystAccountRepository accounts) {
+    public AuthFilter(AuthTokenService tokens) {
         this.tokens = tokens;
-        this.accounts = accounts;
     }
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI();
-        return "OPTIONS".equalsIgnoreCase(request.getMethod())
-                || "/api/auth/register".equals(path)
-                || "/api/auth/login".equals(path)
-                || !path.startsWith("/api/");
+        return "OPTIONS".equalsIgnoreCase(request.getMethod()) || !path.startsWith("/api/");
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         String header = request.getHeader("Authorization");
-        Long id = header != null && header.startsWith("Bearer ") ? tokens.verify(header.substring(7)) : null;
-        if (id == null || !accounts.existsById(id)) {
+        AuthTokenService.Claims claims = header != null && header.startsWith("Bearer ") ? tokens.verifyClaims(header.substring(7)) : null;
+        if (claims == null) {
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             response.setContentType("application/json;charset=UTF-8");
             response.getWriter().write("{\"error\":\"Authentification requise. Connectez-vous pour accéder à cette ressource.\"}");
             return;
         }
-        AnalystContext.set(id);
+        AnalystContext.set(claims.id(), claims.role());
         try {
             chain.doFilter(request, response);
         } finally {

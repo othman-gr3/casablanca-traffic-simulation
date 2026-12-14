@@ -4,9 +4,6 @@ server:
 auth:
   jwt-secret: ${JWT_SECRET:}
 
-app:
-  admin-email: ${ADMIN_EMAIL:}
-
 spring:
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://postgres:5432/traffic}
@@ -21,13 +18,16 @@ spring:
     consumer:
       group-id: traffic-manager
       auto-offset-reset: earliest
-      enable-auto-commit: true
+      enable-auto-commit: false
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
       properties:
         spring.json.trusted.packages: "*"
         spring.json.use.type.headers: false
         spring.json.value.default.type: java.util.Map
+    listener:
+      ack-mode: record
 
 simulation:
   api-url: ${SIMULATION_API_URL:http://simulation:8000}
+  scenarios-dir: ${SCENARIOS_DIR:../simulation/scenarios}

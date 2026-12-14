@@ -20,6 +20,7 @@ class Movement:
     lane_in: str
     lane_out: str | None
     is_exit: bool = False
+    weight: float = 1.0  # SUMO G is protected; g is permissive.
 
 
 class SignalStateMachine:
@@ -157,9 +158,13 @@ class MaxPressureController(TrafficController):
         tls_id: str,
         state_machine: SignalStateMachine,
         phase_movements: list[list[Movement]],
+        vert_max: int = 60,
     ):
         super().__init__(intersection_id, tls_id, state_machine)
         self.phase_movements = phase_movements
+        if vert_max < state_machine.vert_min:
+            raise ValueError("vert_max must be at least vert_min")
+        self.vert_max = vert_max
 
     def compute_pressures(self, queues_by_lane: dict[str, int]) -> list[float]:
         """Compute P(p) = sum_m (q_in(m) - q_out(m)); exit lanes have q_out = 0."""
@@ -169,7 +174,7 @@ class MaxPressureController(TrafficController):
             for movement in movements:
                 q_in = queues_by_lane.get(movement.lane_in, 0)
                 q_out = 0 if (movement.is_exit or not movement.lane_out) else queues_by_lane.get(movement.lane_out, 0)
-                total += q_in - q_out
+                total += movement.weight * (q_in - q_out)
             pressures.append(total)
         return pressures
 
@@ -181,6 +186,8 @@ class MaxPressureController(TrafficController):
             pressures = self.compute_pressures(queues_by_lane)
             current = self.state_machine.phase_active
             requested = max(range(len(pressures)), key=lambda idx: (pressures[idx], idx == current))
+            if requested == current and self.state_machine.elapsed >= self.vert_max and len(pressures) > 1:
+                requested = max((idx for idx in range(len(pressures)) if idx != current), key=lambda idx: pressures[idx])
         sumo_state, decision = self.state_machine.step(sim_time, requested_phase=requested, pressures=pressures)
         if decision is not None:
             self.decisions.append(decision)
@@ -205,17 +212,20 @@ def build_phase_movements(
     exits = set(exit_edges)
     result = []
     for state in green_states:
-        movements = []
+        unique_movements: dict[tuple[str, str | None], Movement] = {}
         for idx, ch in enumerate(state):
             if ch in "Gg":
                 for (lane_in, lane_out, _via) in controlled_links[idx]:
                     out_edge = lane_out.rsplit("_", 1)[0] if lane_out else ""
-                    movements.append(
-                        Movement(
+                    movement = Movement(
                             lane_in=lane_in,
                             lane_out=lane_out,
                             is_exit=(not lane_out or out_edge in exits),
+                            weight=1.0 if ch == "G" else 0.5,
                         )
-                    )
-        result.append(movements)
+                    key = (lane_in, lane_out)
+                    existing = unique_movements.get(key)
+                    if existing is None or movement.weight > existing.weight:
+                        unique_movements[key] = movement
+        result.append(list(unique_movements.values()))
     return result

@@ -16,7 +16,8 @@ import java.util.regex.Pattern;
 public class AuthTokenService {
     private static final String HEADER = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
     private static final long TOKEN_LIFETIME_SECONDS = 8 * 60 * 60;
-    private static final Pattern PAYLOAD = Pattern.compile("\\{\\\"sub\\\":\\\"(\\d+)\\\",\\\"iat\\\":(\\d+),\\\"exp\\\":(\\d+)\\}");
+    private static final Pattern PAYLOAD = Pattern.compile("\\{\\\"sub\\\":\\\"(\\d+)\\\",\\\"role\\\":\\\"(ADMIN|ANALYST)\\\",\\\"iat\\\":(\\d+),\\\"exp\\\":(\\d+)\\}");
+    public record Claims(Long id, String role) {}
     private final byte[] secret;
 
     public AuthTokenService(@Value("${auth.jwt-secret:}") String secret) {
@@ -26,16 +27,7 @@ public class AuthTokenService {
         }
     }
 
-    public String create(Long analystId) {
-        long issuedAt = Instant.now().getEpochSecond();
-        String payload = Base64.getUrlEncoder().withoutPadding().encodeToString(
-                ("{\"sub\":\"" + analystId + "\",\"iat\":" + issuedAt + ",\"exp\":" + (issuedAt + TOKEN_LIFETIME_SECONDS) + "}")
-                        .getBytes(StandardCharsets.UTF_8));
-        String signingInput = HEADER + "." + payload;
-        return signingInput + "." + Base64.getUrlEncoder().withoutPadding().encodeToString(sign(signingInput));
-    }
-
-    public Long verify(String token) {
+    public Claims verifyClaims(String token) {
         try {
             String[] parts = token.split("\\.", -1);
             if (parts.length != 3 || !HEADER.equals(parts[0])) return null;
@@ -45,14 +37,20 @@ public class AuthTokenService {
             Matcher matcher = PAYLOAD.matcher(payload);
             if (!matcher.matches()) return null;
             long subject = Long.parseLong(matcher.group(1));
-            long issuedAt = Long.parseLong(matcher.group(2));
-            long expiresAt = Long.parseLong(matcher.group(3));
+            long issuedAt = Long.parseLong(matcher.group(3));
+            long expiresAt = Long.parseLong(matcher.group(4));
             long now = Instant.now().getEpochSecond();
             if (subject < 1 || issuedAt > now + 60 || expiresAt <= now || expiresAt - issuedAt > TOKEN_LIFETIME_SECONDS) return null;
-            return subject;
+            return new Claims(subject, matcher.group(2));
         } catch (RuntimeException ex) {
             return null;
         }
+    }
+
+
+    public Long verify(String token) {
+        Claims claims = verifyClaims(token);
+        return claims == null ? null : claims.id();
     }
 
     private byte[] sign(String input) {

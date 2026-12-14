@@ -87,7 +87,7 @@ public class ComparisonService {
     @SuppressWarnings("unchecked")
     public Map<String, Object> summarizeRun(int runId) {
         List<VehicleIndicator> allIndicators = indicators.findByRunIdOrderByIdAsc(runId);
-        List<Double> waitingTimes = new ArrayList<>();
+        List<Double> meanApproachWaitSamples = new ArrayList<>();
         List<Double> approachWaits = new ArrayList<>();
         List<Double> travelTimes = new ArrayList<>();
         List<Double> meanSpeeds = new ArrayList<>();
@@ -101,10 +101,8 @@ public class ComparisonService {
             Map<String, Object> payload = parsePayload(ind.getPayload());
             String nature = ind.getNature() != null ? ind.getNature() : ind.getKind();
             if ("vehicle".equals(ind.getKind()) || "vehicle_summary".equals(nature)) {
-                addIfPresent(waitingTimes, payload.get("waiting_time"));
                 addIfPresent(approachWaits, payload.get("approach_wait"));
                 addIfPresent(travelTimes, payload.get("travel_time"));
-                addIfPresent(meanSpeeds, payload.get("mean_speed"));
                 addIfPresent(stops, payload.get("stops"));
             } else if ("flow".equals(ind.getKind()) || "throughput".equals(nature)) {
                 Integer wStart = asInteger(payload.get("window_start"));
@@ -114,8 +112,12 @@ public class ComparisonService {
                 }
             } else if ("queue_length".equals(nature)) {
                 addIfPresent(queueLengths, ind.getValeur());
+            } else if ("mean_wait".equals(nature)) {
+                addIfPresent(meanApproachWaitSamples, ind.getValeur());
             } else if ("max_wait".equals(nature)) {
                 addIfPresent(maxApproachWaits, ind.getValeur());
+            } else if ("mean_speed".equals(nature)) {
+                addIfPresent(meanSpeeds, ind.getValeur());
             } else if ("downstream_speed_profile".equals(nature)) {
                 String target = ind.getTargetId() != null ? ind.getTargetId() : "unknown";
                 downstreamProfiles.put(target, payload.get("profile"));
@@ -136,13 +138,14 @@ public class ComparisonService {
             }
         }
 
-        double maxWait = !maxApproachWaits.isEmpty()
-                ? maxApproachWaits.stream().mapToDouble(Double::doubleValue).max().orElse(0.0)
-                : waitingTimes.stream().mapToDouble(Double::doubleValue).max().orElse(0.0);
+        double maxWait = maxApproachWaits.stream()
+                .mapToDouble(Double::doubleValue)
+                .max()
+                .orElse(0.0);
 
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("completedVehicles", travelTimes.size());
-        summary.put("meanWaitingTime", mean(waitingTimes));
+        summary.put("meanWaitingTime", mean(meanApproachWaitSamples));
         summary.put("maxWaitingTime", maxWait);
         summary.put("meanApproachWait", mean(approachWaits));
         summary.put("meanTravelTime", mean(travelTimes));

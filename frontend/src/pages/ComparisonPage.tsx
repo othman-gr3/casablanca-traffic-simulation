@@ -41,10 +41,16 @@ export default function ComparisonPage() {
         Array.from({ length: Math.max(0, firstPage.data.totalPages - 1) }, (_, index) => trafficApi.simulations(index + 1, 100)),
       );
       if (disposed) return;
-      const eligible = [firstPage, ...remainingPages].flatMap((page) => page.data.content)
-        .filter((r) => r.state === "TERMINEE" && r.complete);
-      setRuns(eligible);
-      const fixed = eligible.find((r) => r.controller === "FIXED");
+      const allRuns = [firstPage, ...remainingPages].flatMap((page) => page.data.content);
+      setRuns(allRuns);
+      const eligible = allRuns.filter((r) => r.state === "TERMINEE" && r.complete);
+      const fixedRuns = eligible.filter((r) => r.controller === "FIXED");
+      const fixed = fixedRuns.find((r) => eligible.some((other) =>
+        other.controller === "MAXPRESSURE" &&
+        other.scenarioId === r.scenarioId &&
+        other.seed === r.seed &&
+        other.stepsRequested === r.stepsRequested,
+      )) ?? fixedRuns[0];
       const mp = eligible.find(
         (r) =>
           r.controller === "MAXPRESSURE" &&
@@ -60,6 +66,17 @@ export default function ComparisonPage() {
       .finally(() => { if (!disposed) setLoading(false); });
     return () => { disposed = true; };
   }, []);
+
+  const fixedRuns = runs.filter((run) => run.controller === "FIXED" && run.state === "TERMINEE" && run.complete);
+  const selectedFixed = fixedRuns.find((run) => run.runId === firstId);
+  const sameParameters = (run: SimulationRun) =>
+    selectedFixed && run.scenarioId === selectedFixed.scenarioId &&
+    run.seed === selectedFixed.seed && run.stepsRequested === selectedFixed.stepsRequested;
+  const matchingPressure = runs.filter((run) =>
+    run.controller === "MAXPRESSURE" && run.state === "TERMINEE" && run.complete && sameParameters(run),
+  );
+  const unavailablePressure = runs.filter((run) => run.controller === "MAXPRESSURE" && sameParameters(run) &&
+    (run.state !== "TERMINEE" || !run.complete));
 
   const compare = async () => {
     if (firstId === "" || secondId === "") {
@@ -113,31 +130,47 @@ export default function ComparisonPage() {
           <Stack direction={{ xs: "column", md: "row" }} spacing={2} alignItems={{ md: "center" }}>
             <FormControl size="small" sx={{ minWidth: 280 }} title="Choisissez une exécution Feu fixe terminée et complète">
               <InputLabel>Première simulation</InputLabel>
-              <Select value={firstId} label="Première simulation" onChange={(e) => setFirstId(Number(e.target.value))}>
-                {runs.map((r) => (
+              <Select value={firstId} label="Première simulation" onChange={(e) => {
+                setFirstId(Number(e.target.value));
+                setSecondId("");
+                setResult(null);
+                setErrorMsg("");
+              }}>
+                {fixedRuns.map((r) => (
                   <MenuItem key={r.runId} value={r.runId}>
-                    #{r.runId} · {r.scenarioId} · {r.controller} · seed={r.seed} ({r.stepsRequested}s)
+                    #{r.runId} · {r.scenarioId} · Feu fixe · graine {r.seed} ({r.stepsRequested} s)
                   </MenuItem>
                 ))}
               </Select>
             </FormControl>
             <FormControl size="small" sx={{ minWidth: 280 }} title="Choisissez une exécution Max-Pressure terminée et complète avec le même scénario, la même graine et la même durée">
               <InputLabel>Deuxième simulation</InputLabel>
-              <Select value={secondId} label="Deuxième simulation" onChange={(e) => setSecondId(Number(e.target.value))}>
-                {runs.map((r) => (
-              <MenuItem key={r.runId} value={r.runId}>
-                    #{r.runId} · {r.scenarioId} · {r.controller === "FIXED" ? "Feu fixe" : "Max-Pressure"} · graine {r.seed} ({r.stepsRequested} s)
+              <Select value={secondId} label="Deuxième simulation" disabled={!selectedFixed} onChange={(e) => {
+                setSecondId(Number(e.target.value));
+                setResult(null);
+                setErrorMsg("");
+              }}>
+                {matchingPressure.map((r) => (
+                  <MenuItem key={r.runId} value={r.runId}>
+                    #{r.runId} · {r.scenarioId} · Max-Pressure · graine {r.seed} ({r.stepsRequested} s)
                   </MenuItem>
                 ))}
               </Select>
             </FormControl>
-              <Button variant="contained" title="Vérifie les conditions puis calcule les écarts entre modes" onClick={compare}>
+              <Button variant="contained" title="Vérifie les conditions puis calcule les écarts entre modes" onClick={compare} disabled={!selectedFixed || secondId === ""}>
               Comparer
             </Button>
           </Stack>
           {errorMsg && <Alert severity="error" sx={{ mt: 2 }}>{errorMsg}</Alert>}
           {loading && <Typography sx={{ mt: 2 }} color="text.secondary">Chargement des simulations compatibles…</Typography>}
-          {!loading && runs.length === 0 && <Typography sx={{ mt: 2 }} color="text.secondary">Aucune simulation terminée et complète disponible. Terminez deux simulations comparables puis actualisez la page.</Typography>}
+          {!loading && fixedRuns.length === 0 && <Alert severity="info" sx={{ mt: 2 }}>Aucune simulation Feu fixe terminée et complète. Terminez une exécution Feu fixe pour commencer une comparaison.</Alert>}
+          {!loading && selectedFixed && matchingPressure.length === 0 && (
+            <Alert severity="info" sx={{ mt: 2 }}>
+              {unavailablePressure.length > 0
+                ? `La simulation Max-Pressure #${unavailablePressure[0].runId} utilise les mêmes paramètres, mais ${unavailablePressure[0].state === "TERMINEE" ? "ses résultats sont incomplets" : "elle n’est pas terminée"}. Elle ne peut pas encore être comparée.`
+                : `Aucune simulation Max-Pressure comparable. Lancez ce mode avec le scénario ${selectedFixed.scenarioId}, la graine ${selectedFixed.seed} et une durée de ${selectedFixed.stepsRequested} s.`}
+            </Alert>
+          )}
         </CardContent>
       </Card>
 
@@ -192,6 +225,7 @@ export default function ComparisonPage() {
                     type: "bar",
                     name: MODE_LABELS.FIXED,
                     marker: { color: MODE_COLORS.FIXED },
+                    hovertemplate: "<b>Mode : %{fullData.name}</b><br>Indicateur : %{x}<br>Valeur : %{y:.3f}<extra></extra>",
                   },
                   {
                     x: metricKeys.map((k) => METRIC_LABELS[k] ?? k),
@@ -199,6 +233,7 @@ export default function ComparisonPage() {
                     type: "bar",
                     name: MODE_LABELS.MAXPRESSURE,
                     marker: { color: MODE_COLORS.MAXPRESSURE },
+                    hovertemplate: "<b>Mode : %{fullData.name}</b><br>Indicateur : %{x}<br>Valeur : %{y:.3f}<extra></extra>",
                   },
                 ]}
                 layout={{

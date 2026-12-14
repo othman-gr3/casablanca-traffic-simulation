@@ -39,7 +39,7 @@ def _build_controllers(connector: SumoConnector, scenario, mode: str) -> tuple[l
             tout_rouge=inter.tout_rouge,
         )
         if mode == "MAXPRESSURE":
-            ctrl = MaxPressureController(inter.id, inter.tls_id, sm, movements)
+            ctrl = MaxPressureController(inter.id, inter.tls_id, sm, movements, vert_max=inter.vert_max)
         else:
             plan = [(step.phase_index, step.duration_s) for step in inter.fixed_plan]
             ctrl = FixedPlanController(inter.id, inter.tls_id, sm, plan)

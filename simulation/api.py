@@ -54,6 +54,11 @@ def scenarios():
     return list_scenarios()
 
 
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
 @app.get("/scenarios/{scenario_id}/topology")
 def scenario_topology(scenario_id: str):
     try:

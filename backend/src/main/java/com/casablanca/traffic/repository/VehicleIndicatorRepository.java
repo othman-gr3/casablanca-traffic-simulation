@@ -12,6 +12,7 @@ public interface VehicleIndicatorRepository extends JpaRepository<VehicleIndicat
     boolean existsByIdempotencyKey(String idempotencyKey);
     Optional<VehicleIndicator> findByIdempotencyKey(String idempotencyKey);
     List<VehicleIndicator> findByRunIdOrderByIdAsc(Integer runId);
+    long countByRunId(Integer runId);
     List<VehicleIndicator> findByRunIdAndVehicleIdOrderByIdAsc(Integer runId, String vehicleId);
 
     @Query("""

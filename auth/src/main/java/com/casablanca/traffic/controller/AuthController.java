@@ -7,8 +7,6 @@ import com.casablanca.traffic.auth.AuthTokenService;
 import com.casablanca.traffic.auth.PasswordHasher;
 import com.casablanca.traffic.auth.ActivityLog;
 import com.casablanca.traffic.auth.ActivityLogRepository;
-import com.casablanca.traffic.repository.CampaignRepository;
-import com.casablanca.traffic.repository.SimulationRunRepository;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.http.HttpStatus;
@@ -20,7 +18,6 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Locale;
-import java.util.Map;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
 
@@ -31,19 +28,15 @@ public class AuthController {
     private final AnalystAccountRepository accounts;
     private final PasswordHasher passwords;
     private final AuthTokenService tokens;
-    private final SimulationRunRepository runs;
-    private final CampaignRepository campaigns;
     private final ActivityLogRepository activity;
     private final String adminEmail;
 
     public AuthController(AnalystAccountRepository accounts, PasswordHasher passwords, AuthTokenService tokens,
-                          SimulationRunRepository runs, CampaignRepository campaigns, ActivityLogRepository activity,
+                          ActivityLogRepository activity,
                           @Value("${app.admin-email:}") String adminEmail) {
         this.accounts = accounts;
         this.passwords = passwords;
         this.tokens = tokens;
-        this.runs = runs;
-        this.campaigns = campaigns;
         this.activity = activity;
         this.adminEmail = adminEmail == null ? "" : adminEmail.trim().toLowerCase(Locale.ROOT);
     }
@@ -71,12 +64,7 @@ public class AuthController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Le mot de passe doit contenir entre 10 et 128 caractères.");
         }
         try {
-            boolean firstAnalyst = accounts.count() == 0;
             AnalystAccount saved = accounts.saveAndFlush(new AnalystAccount(email, name, passwords.hash(request.password())));
-            if (firstAnalyst) {
-                runs.assignUnownedTo(saved.getId());
-                campaigns.assignUnownedTo(saved.getId());
-            }
             activity.save(new ActivityLog(saved.getId(), "ACCOUNT_CREATED", "Création du compte analyste"));
             return response(saved);
         } catch (DataIntegrityViolationException ex) {
@@ -105,7 +93,8 @@ public class AuthController {
     }
 
     private AuthResponse response(AnalystAccount account) {
-        return new AuthResponse(tokens.create(account.getId()), analyst(account));
+        AnalystResponse analyst = analyst(account);
+        return new AuthResponse(tokens.create(account.getId(), analyst.role()), analyst);
     }
 
     private AnalystResponse analyst(AnalystAccount account) {

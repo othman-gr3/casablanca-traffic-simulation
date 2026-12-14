@@ -115,8 +115,8 @@ class KafkaSupervisionService:
             TOPIC_INTERSECTION,
             TOPIC_DECISIONS,
             bootstrap_servers=bootstrap,
-            auto_offset_reset="latest",
-            enable_auto_commit=True,
+            auto_offset_reset="earliest",
+            enable_auto_commit=False,
             group_id="corridor-supervision",
             value_deserializer=lambda value: json.loads(value.decode("utf-8")),
         )
@@ -137,7 +137,8 @@ class KafkaSupervisionService:
                         TOPIC_ALERTS,
                         key=alert["intersection_id"],
                         value=alert,
-                    )
+                    ).get(timeout=10)
+                self.consumer.commit()
         except KeyboardInterrupt:
             logging.info("Stopping supervision service")
         finally:

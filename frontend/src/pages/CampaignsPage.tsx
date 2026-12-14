@@ -207,6 +207,7 @@ export default function CampaignsPage() {
                     type: "bar",
                     name: MODE_LABELS.FIXED,
                     marker: { color: MODE_COLORS.FIXED },
+                    hovertemplate: "<b>Mode : %{fullData.name}</b><br>Indicateur : %{x}<br>Moyenne : %{y:.3f}<br>Écart-type : ±%{error_y.array:.3f}<extra></extra>",
                   },
                   {
                     x: metricKeys.map((k) => METRIC_LABELS[k] ?? k),
@@ -215,6 +216,7 @@ export default function CampaignsPage() {
                     type: "bar",
                     name: MODE_LABELS.MAXPRESSURE,
                     marker: { color: MODE_COLORS.MAXPRESSURE },
+                    hovertemplate: "<b>Mode : %{fullData.name}</b><br>Indicateur : %{x}<br>Moyenne : %{y:.3f}<br>Écart-type : ±%{error_y.array:.3f}<extra></extra>",
                   },
                 ]}
                 layout={{

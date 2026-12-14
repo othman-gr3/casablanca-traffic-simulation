@@ -1,11 +1,21 @@
 server:
   port: 8080
+auth:
+  service-url: ${AUTH_SERVICE_URL:http://auth:8080}
 spring:
   cloud:
     gateway:
       server:
         webflux:
           routes:
+            - id: traffic-auth-service
+              uri: ${AUTH_SERVICE_URL:http://auth:8080}
+              predicates:
+                - Path=/api/auth/**
+            - id: traffic-auth-admin-users
+              uri: ${AUTH_SERVICE_URL:http://auth:8080}
+              predicates:
+                - Path=/api/admin/users
             - id: traffic-manager-service
               uri: ${MANAGER_SERVICE_URL:http://backend:8080}
               predicates:

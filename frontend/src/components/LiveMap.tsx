@@ -35,7 +35,7 @@ export default function LiveMap({ topology, vehicles, approachSignals, simTime }
   const mapRef = useRef<Leaflet.Map | null>(null);
   const roadLayerRef = useRef<Leaflet.LayerGroup | null>(null);
   const signalMarkersRef = useRef<Map<string, Leaflet.CircleMarker>>(new Map());
-  const vehicleMarkersRef = useRef<Map<string, Leaflet.CircleMarker>>(new Map());
+  const vehicleMarkersRef = useRef<Map<string, Leaflet.Marker>>(new Map());
   const vehicleLayerRef = useRef<Leaflet.LayerGroup | null>(null);
   const [mapReady, setMapReady] = useState(false);
 
@@ -128,21 +128,25 @@ export default function LiveMap({ topology, vehicles, approachSignals, simTime }
     const seen = new Set<string>();
 
     for (const v of vehicles) {
+      if (!Number.isFinite(v.lat) || !Number.isFinite(v.lon)) continue;
       seen.add(v.id);
       const color = vehicleColor(v.speed);
       const existing = markers.get(v.id);
       if (existing) {
-        existing.setLatLng([v.lat, v.lon]);
-        existing.setStyle({ fillColor: color, color: "#ffffff" });
+        const svg = existing.getElement()?.querySelector<SVGSVGElement>("svg");
+        const body = svg?.querySelector<SVGPathElement>(".car-body");
+        if (body) body.setAttribute("fill", color);
+        if (svg) svg.style.transform = `rotate(${Number.isFinite(v.angle) ? v.angle : 0}deg)`;
         existing.setTooltipContent(textTooltip(`${v.id} — vitesse ${v.speed.toFixed(1)} m/s — attente ${v.wait.toFixed(0)} s`));
       } else {
-        const marker = L.circleMarker([v.lat, v.lon], {
-          radius: 6,
-          color: "#ffffff",
-          weight: 1.5,
-          fillColor: color,
-          fillOpacity: 0.95,
-        })
+        const angle = Number.isFinite(v.angle) ? v.angle : 0;
+        const icon = L.divIcon({
+          className: "traffic-car-marker",
+          html: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true" style="width:26px;height:26px;overflow:visible;transform:rotate(${angle}deg);transition:transform 180ms linear"><path d="M11 5.5 13 3h6l2 2.5 3.5 3L27 24l-3 3H8l-3-3 2.5-15.5z" fill="${color}" stroke="white" stroke-width="2" stroke-linejoin="round" class="car-body"/><path d="m11 9 2-2h6l2 2 1.2 5H9.8z" fill="#eaf3f8" stroke="#263238" stroke-width="1.2"/><path d="m10 17 1.2 5h9.6l1.2-5z" fill="#263238" opacity=".82"/><path d="M7 12H4m24 0h-3M7 21H4m24 0h-3" stroke="#263238" stroke-width="2.4" stroke-linecap="round"/></svg>`,
+          iconSize: [26, 26],
+          iconAnchor: [13, 13],
+        });
+        const marker = L.marker([v.lat, v.lon], { icon, title: `Véhicule ${v.id}`, keyboard: true, zIndexOffset: 1000 })
           .bindTooltip(textTooltip(`${v.id} — vitesse ${v.speed.toFixed(1)} m/s — attente ${v.wait.toFixed(0)} s`))
           .addTo(layer);
         markers.set(v.id, marker);
@@ -155,6 +159,32 @@ export default function LiveMap({ topology, vehicles, approachSignals, simTime }
         markers.delete(vehId);
       }
     }
+
+    const targets = new Map(vehicles.filter((v) => Number.isFinite(v.lat) && Number.isFinite(v.lon)).map((v) => [v.id, v]));
+    const starts = new Map<string, Leaflet.LatLng>();
+    for (const [id, target] of targets) {
+      const marker = markers.get(id);
+      if (marker) starts.set(id, marker.getLatLng());
+    }
+    const startTime = performance.now();
+    const duration = 850;
+    let frame = 0;
+    const animate = (now: number) => {
+      const progress = Math.min(1, (now - startTime) / duration);
+      const eased = 1 - (1 - progress) ** 3;
+      for (const [id, target] of targets) {
+        const marker = markers.get(id);
+        const start = starts.get(id);
+        if (!marker || !start) continue;
+        marker.setLatLng([
+          start.lat + (target.lat - start.lat) * eased,
+          start.lng + (target.lon - start.lng) * eased,
+        ]);
+      }
+      if (progress < 1) frame = requestAnimationFrame(animate);
+    };
+    frame = requestAnimationFrame(animate);
+    return () => cancelAnimationFrame(frame);
   }, [vehicles]);
 
   return (

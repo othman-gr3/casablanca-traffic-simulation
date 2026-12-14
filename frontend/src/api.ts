@@ -81,6 +81,7 @@ export interface LaunchSimulationRequest {
   scenarioId: string;
   seed: number;
   mode: SimulationMode;
+  steps?: number;
 }
 
 export interface IntersectionStateRecord {
@@ -106,6 +107,16 @@ export interface SignalDecisionRecord {
   greenDuration: number | null;
   pressuresJson: string | null;
   payload: string;
+}
+
+export interface SupervisionAlertRecord {
+  idempotencyKey: string;
+  runId: number;
+  intersectionId: string;
+  simulationTime: number;
+  severity: string;
+  alertType: string;
+  message: string;
 }
 
 export interface VehicleObservationRecord {
@@ -236,6 +247,7 @@ export const trafficApi = {
   simulation: (id: number) => client.get<SimulationRun>(`/simulations/${id}`),
   states: (id: number) => client.get<IntersectionStateRecord[]>(`/simulations/${id}/states`),
   decisions: (id: number) => client.get<SignalDecisionRecord[]>(`/simulations/${id}/decisions`),
+  alerts: (id: number) => client.get<SupervisionAlertRecord[]>(`/simulations/${id}/alerts`),
   observations: (id: number, fromTime?: number, toTime?: number) =>
     client.get<VehicleObservationRecord[]>(`/simulations/${id}/observations`, {
       params: fromTime !== undefined && toTime !== undefined ? { fromTime, toTime } : undefined,

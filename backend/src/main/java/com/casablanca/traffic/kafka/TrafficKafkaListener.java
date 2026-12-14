@@ -21,6 +21,7 @@ public class TrafficKafkaListener {
     private final IntersectionStateRepository states;
     private final SignalDecisionRepository decisions;
     private final VehicleIndicatorRepository indicators;
+    private final SupervisionAlertRepository alerts;
     private final SimpMessagingTemplate websocket;
 
     public TrafficKafkaListener(
@@ -30,6 +31,7 @@ public class TrafficKafkaListener {
             IntersectionStateRepository states,
             SignalDecisionRepository decisions,
             VehicleIndicatorRepository indicators,
+            SupervisionAlertRepository alerts,
             SimpMessagingTemplate websocket) {
         this.objectMapper = objectMapper;
         this.runs = runs;
@@ -37,6 +39,7 @@ public class TrafficKafkaListener {
         this.states = states;
         this.decisions = decisions;
         this.indicators = indicators;
+        this.alerts = alerts;
         this.websocket = websocket;
     }
 
@@ -58,12 +61,19 @@ public class TrafficKafkaListener {
         }
         Integer req = asInteger(event.get("steps_requested"));
         if (req != null) run.setStepsRequested(req);
-        Integer completed = asInteger(event.get("steps_completed"));
-        if (completed != null) run.setStepsCompleted(completed);
-
         String type = asString(event.get("type"));
         String eventType = asString(event.get("event_type"));
         String status = asString(event.get("status"));
+        boolean startEvent = "DEMARREE".equals(type) || "simulation.started".equals(eventType);
+        Integer completed = asInteger(event.get("steps_completed"));
+        if (completed != null && !(startEvent && run.getState() != null && run.getState().isFinal())) {
+            run.setStepsCompleted(completed);
+        }
+        boolean finishEvent = "TERMINEE".equals(type) || "ARRETEE".equals(type) || "EN_ERREUR".equals(type)
+                || "finished".equals(status) || "stopped".equals(status) || "error".equals(status)
+                || "simulation.finished".equals(eventType);
+        if (startEvent) run.setStartedEventRecorded(Boolean.TRUE);
+        if (finishEvent) run.setFinishedEventRecorded(Boolean.TRUE);
 
         if ("DEMARREE".equals(type) || "simulation.started".equals(eventType)) {
             if (run.getState() == null || run.getState() == SimulationState.EN_PREPARATION) {
@@ -82,10 +92,14 @@ public class TrafficKafkaListener {
             run.setState(SimulationState.TERMINEE);
             run.setFinishedAt(Instant.now());
             if (event.get("topic_counts") instanceof Map<?, ?> counts) {
+                run.setExpectedLifecycleEvents(asLong(counts.get("simulation.events")));
                 run.setExpectedObservations(asLong(counts.get("vehicle.observations")));
                 run.setExpectedStates(asLong(counts.get("intersection.state")));
                 run.setExpectedDecisions(asLong(counts.get("signal.decisions")));
             }
+            refreshCompleteness(run);
+        }
+        if (startEvent && run.getState() == SimulationState.TERMINEE) {
             refreshCompleteness(run);
         }
 
@@ -196,6 +210,15 @@ public class TrafficKafkaListener {
     public void indicator(Map<String, Object> event) {
         Integer runId = asInteger(firstNonNull(event.get("simulation_id"), event.get("run_id")));
         if (runId == null) return;
+        if ("tracking.completed".equals(asString(event.get("event_type")))) {
+            runs.findById(runId).ifPresent(run -> {
+                run.setExpectedIndicators(asLong(event.get("indicator_count")));
+                run.setUpdatedAt(Instant.now());
+                refreshCompleteness(run);
+                runs.save(run);
+            });
+            return;
+        }
         String idempotencyKey = asString(event.get("idempotency_key"));
         String kind = asString(event.get("kind"));
         String nature = asString(firstNonNull(event.get("nature"), kind));
@@ -245,7 +268,18 @@ public class TrafficKafkaListener {
     @KafkaListener(topics = "supervision.alerts")
     public void supervisionAlert(Map<String, Object> event) {
         if (!"supervision.alert".equals(event.get("event_type"))) return;
-        websocket.convertAndSend("/topic/supervision", (Object) event);
+        Integer runId = asInteger(firstNonNull(event.get("simulation_id"), event.get("run_id")));
+        Double simTime = asDouble(firstNonNull(event.get("sim_time"), event.get("t")));
+        String key = asString(event.get("idempotency_key"));
+        if (runId == null || simTime == null || key == null || !runs.existsById(runId)) return;
+        if (alerts.existsById(key)) return;
+        try {
+            alerts.save(new SupervisionAlert(key, runId, asString(event.get("intersection_id")), simTime,
+                    asString(event.get("severity")), asString(event.get("alert_type")), asString(event.get("message"))));
+        } catch (DataIntegrityViolationException duplicate) {
+            return;
+        }
+        websocket.convertAndSend("/topic/simulations/" + runId + "/alerts", (Object) event);
     }
 
     private synchronized void touchRunAndCompleteness(Integer runId) {
@@ -261,17 +295,30 @@ public class TrafficKafkaListener {
     }
 
     private void refreshCompleteness(SimulationRun run) {
+        if (run.getState() != SimulationState.TERMINEE) {
+            run.setComplete(Boolean.FALSE);
+            return;
+        }
         Long expObs = run.getExpectedObservations();
         Long expStates = run.getExpectedStates();
         Long expDec = run.getExpectedDecisions();
-        if (expObs == null && expStates == null && expDec == null) {
-            run.setComplete(Boolean.TRUE);
+        Long expIndicators = run.getExpectedIndicators();
+        Long expLifecycle = run.getExpectedLifecycleEvents();
+        // A TERMINEE event without producer counters cannot prove that all
+        // at-least-once Kafka events were persisted. Keep the run ineligible
+        // for comparison until the expected counts have been received.
+        if (expLifecycle == null || expObs == null || expStates == null || expDec == null || expIndicators == null) {
+            run.setComplete(Boolean.FALSE);
             return;
         }
         boolean obsOk = expObs == null || observations.countByRunId(run.getRunId()) >= expObs;
         boolean statesOk = expStates == null || states.countByRunId(run.getRunId()) >= expStates;
         boolean decOk = expDec == null || decisions.countByRunId(run.getRunId()) >= expDec;
-        run.setComplete(obsOk && statesOk && decOk);
+        boolean indicatorsOk = indicators.countByRunId(run.getRunId()) >= expIndicators;
+        long observedLifecycleEvents = (Boolean.TRUE.equals(run.getStartedEventRecorded()) ? 1 : 0)
+                + (Boolean.TRUE.equals(run.getFinishedEventRecorded()) ? 1 : 0);
+        boolean lifecycleOk = observedLifecycleEvents >= expLifecycle;
+        run.setComplete(lifecycleOk && obsOk && statesOk && decOk && indicatorsOk);
     }
 
     private static Object firstNonNull(Object a, Object b) {

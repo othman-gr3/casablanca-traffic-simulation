@@ -72,23 +72,31 @@ export default function LiveDashboardPage() {
   const [topologyError, setTopologyError] = useState("");
   const [scenarioId, setScenarioId] = useState("casablanca_medium");
   const [mode, setMode] = useState<SimulationMode>("MAXPRESSURE");
-  const [seed, setSeed] = useState(42);
+  const [seed, setSeed] = useState(77);
+  const [steps, setSteps] = useState(3600);
 
   const [activeRun, setActiveRun] = useState<SimulationRun | null>(null);
   const [message, setMessage] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
   const [wsConnected, setWsConnected] = useState(false);
-  const pendingEvents = useRef<{ observations: LiveEvent[]; intersections: LiveEvent[]; indicators: LiveEvent[] }>({ observations: [], intersections: [], indicators: [] });
+  const pendingEvents = useRef<{ observations: LiveEvent[]; intersections: LiveEvent[]; indicators: LiveEvent[]; decisions: LiveEvent[]; alerts: LiveEvent[] }>({ observations: [], intersections: [], indicators: [], decisions: [], alerts: [] });
 
   const [intersectionEvents, setIntersectionEvents] = useState<LiveEvent[]>([]);
+  const [observationEvents, setObservationEvents] = useState<LiveEvent[]>([]);
   const [decisionEvents, setDecisionEvents] = useState<LiveEvent[]>([]);
+  const [alertEvents, setAlertEvents] = useState<LiveEvent[]>([]);
+  const [decisionLoadError, setDecisionLoadError] = useState("");
+  const [alertLoadError, setAlertLoadError] = useState("");
   const [indicatorEvents, setIndicatorEvents] = useState<LiveEvent[]>([]);
 
   useEffect(() => {
     trafficApi.scenarios().then((res) => {
       setScenarios(res.data);
-      if (res.data.length > 0 && !res.data.some((s) => s.id === scenarioId)) {
-        setScenarioId(res.data[0].id);
+      const selected = res.data.find((s) => s.id === scenarioId) ?? res.data[0];
+      if (selected) {
+        setScenarioId(selected.id);
+        setSeed(selected.seedDefault);
+        setSteps(selected.dureeSimulee);
       }
     }).catch((err) => {
       setErrorMsg(err instanceof Error ? `Impossible de charger les scénarios : ${err.message}` : "Impossible de charger les scénarios.");
@@ -113,12 +121,38 @@ export default function LiveDashboardPage() {
   const currentRunId = activeRun?.runId ?? null;
 
   useEffect(() => {
+    if (currentRunId === null) return undefined;
+    let disposed = false;
+    setDecisionLoadError("");
+    setAlertLoadError("");
+    void trafficApi.decisions(currentRunId).then(({ data }) => {
+      if (disposed) return;
+      const past = data.map((row) => {
+        try { return JSON.parse(row.payload) as LiveEvent; }
+        catch { return { intersection_id: row.intersectionId, t: row.simulationTime, previous_phase: row.fromPhase, chosen_phase: row.toPhase, green_duration: row.greenDuration }; }
+      });
+      setDecisionEvents((current) => [...current, ...past].filter((event, index, all) => all.findIndex(other =>
+        String(other.intersection_id) === String(event.intersection_id) && Number(other.t ?? other.sim_time) === Number(event.t ?? event.sim_time)) === index)
+        .sort((a, b) => Number(b.t ?? b.sim_time ?? 0) - Number(a.t ?? a.sim_time ?? 0)).slice(0, 100));
+    }).catch(() => { if (!disposed) setDecisionLoadError("Impossible de récupérer les décisions enregistrées."); });
+    void trafficApi.alerts(currentRunId).then(({ data }) => {
+      if (disposed) return;
+      const past = data.map((row) => ({ idempotency_key: row.idempotencyKey, t: row.simulationTime,
+        intersection_id: row.intersectionId, alert_type: row.alertType, severity: row.severity }));
+      setAlertEvents((current) => [...current, ...past].filter((event, index, all) => all.findIndex(other =>
+        String(other.idempotency_key) === String(event.idempotency_key)) === index)
+        .sort((a, b) => Number(b.t ?? 0) - Number(a.t ?? 0)).slice(0, 100));
+    }).catch(() => { if (!disposed) setAlertLoadError("Impossible de récupérer les alertes enregistrées."); });
+    return () => { disposed = true; };
+  }, [currentRunId]);
+
+  useEffect(() => {
     if (currentRunId === null || !["EN_COURS", "EN_PREPARATION"].includes(activeRun?.state ?? "")) {
       setWsConnected(false);
       return undefined;
     }
     const client = createTrafficConnection(currentRunId, (channel, ev) => {
-      const key = channel === "observations" ? "observations" : channel;
+      const key = channel;
       pendingEvents.current[key].push(ev);
       const cap = key === "indicators" ? 200 : 300;
       if (pendingEvents.current[key].length > cap) pendingEvents.current[key].splice(0, pendingEvents.current[key].length - cap);
@@ -127,21 +161,35 @@ export default function LiveDashboardPage() {
       const batch = pendingEvents.current;
       if (batch.intersections.length) {
         const events = batch.intersections.splice(0);
-        setIntersectionEvents((current) => [...current, ...events].slice(-300));
+        setIntersectionEvents((current) => [...current, ...events]
+          .sort((a, b) => Number(a.sim_time ?? a.t ?? 0) - Number(b.sim_time ?? b.t ?? 0))
+          .slice(-300));
       }
       if (batch.observations.length) {
         const events = batch.observations.splice(0);
-        setDecisionEvents((current) => [...events, ...current].slice(0, 300));
+        setObservationEvents((current) => [...events, ...current].slice(0, 300));
       }
       if (batch.indicators.length) {
         const events = batch.indicators.splice(0);
         setIndicatorEvents((current) => [...current, ...events].slice(-200));
       }
+      if (batch.decisions.length) {
+        const events = batch.decisions.splice(0);
+        setDecisionEvents((current) => [...events, ...current].filter((event, index, all) => all.findIndex(other =>
+          String(other.intersection_id) === String(event.intersection_id) && Number(other.t ?? other.sim_time) === Number(event.t ?? event.sim_time)) === index)
+          .sort((a, b) => Number(b.t ?? b.sim_time ?? 0) - Number(a.t ?? a.sim_time ?? 0)).slice(0, 100));
+      }
+      if (batch.alerts.length) {
+        const events = batch.alerts.splice(0);
+        setAlertEvents((current) => [...events, ...current].filter((event, index, all) => all.findIndex(other =>
+          String(other.idempotency_key) === String(event.idempotency_key)) === index)
+          .sort((a, b) => Number(b.t ?? b.sim_time ?? 0) - Number(a.t ?? a.sim_time ?? 0)).slice(0, 100));
+      }
     }, 1000);
     return () => {
       setWsConnected(false);
       window.clearInterval(flush);
-      pendingEvents.current = { observations: [], intersections: [], indicators: [] };
+      pendingEvents.current = { observations: [], intersections: [], indicators: [], decisions: [], alerts: [] };
       void client.deactivate();
     };
   }, [currentRunId, activeRun?.state]);
@@ -165,8 +213,9 @@ export default function LiveDashboardPage() {
     setMessage("");
     if (!scenarios.some((scenario) => scenario.id === scenarioId)
       || !["FIXED", "MAXPRESSURE"].includes(mode)
-      || !Number.isInteger(seed) || seed < 0) {
-      setErrorMsg("Vérifiez le scénario, le mode et la graine entière positive ou nulle.");
+      || !Number.isInteger(seed) || seed < 0
+      || !Number.isInteger(steps) || steps < 1 || steps > 2_147_483_647) {
+      setErrorMsg("Vérifiez le scénario, le mode, la graine et la durée simulée (entiers positifs, graine éventuellement nulle).");
       return;
     }
     if (activeRun && ["EN_PREPARATION", "EN_COURS"].includes(activeRun.state ?? "")) {
@@ -178,12 +227,15 @@ export default function LiveDashboardPage() {
         scenarioId,
         seed,
         mode,
+        steps,
       });
       setActiveRun(response.data);
       setIntersectionEvents([]);
+      setObservationEvents([]);
       setDecisionEvents([]);
+      setAlertEvents([]);
       setIndicatorEvents([]);
-      setMessage(`Simulation n° ${response.data.runId} démarrée en mode ${response.data.controller === "FIXED" ? "Feu fixe" : "Max-Pressure"}, graine ${response.data.seed}.`);
+      setMessage(`Simulation n° ${response.data.runId} démarrée en mode ${response.data.controller === "FIXED" ? "Feu fixe" : "Max-Pressure"}, graine ${response.data.seed}, durée ${response.data.stepsRequested ?? steps} s simulées.`);
     } catch (err) {
       const detail = (err as { response?: { data?: { error?: string } } }).response?.data?.error;
       setErrorMsg(detail ?? frenchApiError(err, "Impossible de démarrer la simulation."));
@@ -235,14 +287,14 @@ export default function LiveDashboardPage() {
       <PageHeading
         title="Lancement et suivi en direct"
         description="Choisissez un scénario et une règle de feu, puis observez la circulation simulée évoluer."
-        help="Commencez par choisir le Scénario, le Mode et la Graine. Une seule simulation peut tourner à la fois. Tous les temps affichés sont des secondes simulées."
+        help="Choisissez le Scénario, le Mode, la Graine et la Durée simulée. Le bouton Démo rapide règle la durée à 300 secondes simulées. Le temps réel d’exécution dépend de la machine. Une seule simulation peut tourner à la fois."
       />
       <Card>
         <CardContent>
           <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
             <Stack direction="row" spacing={0.75} alignItems="center">
               <Typography variant="h6">Lancement de simulation</Typography>
-              <HelpTip label="Aide au lancement" text="Le scénario définit le réseau et la demande. La graine permet de rejouer les mêmes conditions. Feu fixe applique un cycle défini ; Max-Pressure adapte les phases aux files. Démarrer lance la simulation, Arrêter l’interrompt." />
+              <HelpTip label="Aide au lancement" text="Le scénario définit le réseau et la demande. La graine permet de rejouer les mêmes conditions. La durée est en secondes simulées, pas en minutes réelles. Feu fixe applique un cycle défini ; Max-Pressure adapte les phases aux files. Démarrer lance la simulation, Arrêter l’interrompt." />
             </Stack>
             {activeRun && (
               <Stack direction="row" spacing={1} alignItems="center">
@@ -265,7 +317,12 @@ export default function LiveDashboardPage() {
           <Stack direction={{ xs: "column", md: "row" }} spacing={2} flexWrap="wrap" alignItems={{ md: "center" }}>
             <FormControl size="small" sx={{ minWidth: 230 }}>
               <InputLabel>Scénario</InputLabel>
-              <Select value={scenarioId} label="Scénario" onChange={(e) => setScenarioId(e.target.value)}>
+              <Select value={scenarioId} label="Scénario" onChange={(e) => {
+                const nextId = e.target.value;
+                setScenarioId(nextId);
+                const selected = scenarios.find((item) => item.id === nextId);
+                if (selected) { setSeed(selected.seedDefault); setSteps(selected.dureeSimulee); }
+              }}>
                 {scenarios.map((s) => (
                   <MenuItem key={s.id} value={s.id}>
                     {s.nom} ({s.niveauDemande})
@@ -282,6 +339,9 @@ export default function LiveDashboardPage() {
             </FormControl>
             <TextField label="Graine" type="number" size="small" title="Entier positif ou nul ; une même graine aide à reproduire les conditions" sx={{ width: 110 }} inputProps={{ min: 0, step: 1 }}
               value={seed} onChange={(e) => setSeed(Number(e.target.value))} />
+            <TextField label="Durée simulée (s)" type="number" size="small" title="Durée de la simulation en secondes SUMO ; ce n’est pas le temps réel d’attente" sx={{ width: 170 }} inputProps={{ min: 1, step: 1 }}
+              value={steps} onChange={(e) => setSteps(Number(e.target.value))} />
+            <Button size="small" variant="outlined" title="Règle la durée à 300 secondes simulées pour une démonstration courte" onClick={() => setSteps(300)}>Démo rapide : 300 s</Button>
             <Stack direction="row" spacing={1} sx={{ ml: { md: "auto" } }}>
               <Button variant="contained" onClick={launch} title="Lance une simulation avec les paramètres choisis" disabled={!!activeRun && ["EN_PREPARATION", "EN_COURS"].includes(activeRun.state ?? "")}>Démarrer</Button>
               <Button
@@ -334,7 +394,7 @@ export default function LiveDashboardPage() {
         <CardContent>
           <Stack direction="row" spacing={0.75} alignItems="center" sx={{ mb: 1 }}>
             <Typography variant="h6">État des intersections et files</Typography>
-            <HelpTip label="Aide sur les intersections" text="La phase et la couleur du feu sont celles du dernier message reçu. Les files indiquent le nombre de véhicules en attente par approche. Le repère t est le temps de la simulation." />
+            <HelpTip label="Aide sur les intersections" text="La phase et la couleur du feu sont celles du dernier message reçu. Les files indiquent le nombre de véhicules en attente par approche. Le temps simulé est l’horloge de SUMO, différente du temps réel passé devant l’écran." />
           </Stack>
           {!latestIntersection ? (
             <Typography color="text.secondary">En attente des premières données de simulation…</Typography>
@@ -346,7 +406,7 @@ export default function LiveDashboardPage() {
                   label={`Signal ${String(latestIntersection.signal ?? "—")} · Phase ${String(latestIntersection.phase_active ?? "—")}`}
                   color={signalColor(String(latestIntersection.signal ?? ""))}
                 />
-                <Chip label={`t = ${String(latestIntersection.sim_time ?? latestIntersection.t)} s`} variant="outlined" />
+                <Chip label={`Temps simulé : ${String(latestIntersection.sim_time ?? latestIntersection.t)} / ${activeRun?.stepsRequested ?? "—"} s`} variant="outlined" />
               </Stack>
               <Stack direction="row" spacing={1} flexWrap="wrap">
                 {Object.entries((latestIntersection.queues as Record<string, number>) ?? {}).map(([road, q]) => (
@@ -362,6 +422,11 @@ export default function LiveDashboardPage() {
         <Grid size={{ xs: 12, lg: 6 }}>
           <Card>
             <CardContent>
+              <Stack direction="row" spacing={0.75} alignItems="center" sx={{ mb: 0.5 }}>
+                <Typography variant="h6">Vitesse moyenne du boulevard</Typography>
+                <HelpTip label="Aide à la vitesse moyenne" text="La courbe montre la vitesse moyenne de la circulation à chaque instant simulé. Une baisse indique un trafic qui ralentit ; l’unité est le mètre par seconde (m/s)." />
+              </Stack>
+              <Typography variant="body2" color="text.secondary">Évolution de la vitesse pendant la simulation.</Typography>
               <Plot
                 data={[{
                   x: speedTimes,
@@ -370,6 +435,7 @@ export default function LiveDashboardPage() {
                   mode: "lines",
                   name: "Vitesse moyenne du boulevard",
                   line: { color: "#1976d2" },
+                  hovertemplate: "Temps simulé : %{x:.0f} s<br>Vitesse moyenne : %{y:.2f} m/s<extra></extra>",
                 }]}
                 layout={{
                   title: "Vitesse moyenne en direct",
@@ -388,6 +454,11 @@ export default function LiveDashboardPage() {
         <Grid size={{ xs: 12, lg: 6 }}>
           <Card>
             <CardContent>
+              <Stack direction="row" spacing={0.75} alignItems="center" sx={{ mb: 0.5 }}>
+                <Typography variant="h6">Files d’attente par approche</Typography>
+                <HelpTip label="Aide aux files d’attente" text="Chaque ligne colorée représente une approche, c’est-à-dire une entrée du carrefour. Les nombres dans la légende sont les identifiants techniques de ces routes. Plus la courbe monte, plus de véhicules attendent au feu." />
+              </Stack>
+              <Typography variant="body2" color="text.secondary">Chaque couleur correspond à une entrée du carrefour ; l’axe vertical compte les véhicules en attente.</Typography>
               <Plot
                 data={Object.entries(queueSeries.byApproach).map(([approach, values]) => ({
                   x: queueSeries.times,
@@ -395,6 +466,7 @@ export default function LiveDashboardPage() {
                   type: "scatter",
                   mode: "lines",
                   name: approach,
+                  hovertemplate: "Approche : %{fullData.name}<br>Temps simulé : %{x:.0f} s<br>File : %{y:.0f} véhicules<extra></extra>",
                 }))}
                 layout={{
                   title: "Longueur des files par approche",
@@ -415,6 +487,16 @@ export default function LiveDashboardPage() {
         <Grid size={{ xs: 12, lg: 6 }}>
           <Card>
             <CardContent>
+              <Stack direction="row" spacing={0.75} alignItems="center" sx={{ mb: 0.5 }}>
+                <Typography variant="h6">Débit de véhicules</Typography>
+                <HelpTip label="Aide au débit" text="Le débit compte les véhicules ayant quitté le réseau pendant chaque fenêtre de 60 secondes simulées. Il est exprimé en véhicules par minute." />
+              </Stack>
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>Nombre de véhicules sortis du réseau, calculé sur des fenêtres de 60 secondes simulées.</Typography>
+              {!flowValues.length ? (
+                <Box sx={{ minHeight: 260, display: "grid", placeItems: "center", textAlign: "center", px: 2 }}>
+                  <Typography color="text.secondary">Aucune donnée de débit reçue pour le moment. La courbe apparaîtra lorsque des véhicules auront quitté le réseau simulé.</Typography>
+                </Box>
+              ) : (
               <Plot
                 data={[{
                   x: flowTimes,
@@ -422,6 +504,7 @@ export default function LiveDashboardPage() {
                   type: "bar",
                   name: "Débit (véhicules/min)",
                   marker: { color: "#2e7d32" },
+                  hovertemplate: "Début de fenêtre : %{x:.0f} s simulées<br>Débit : %{y:.2f} véhicules/min<extra></extra>",
                 }]}
                 layout={{
                   title: "Débit sur fenêtres de 60 secondes",
@@ -433,6 +516,7 @@ export default function LiveDashboardPage() {
                 style={{ width: "100%", height: "300px" }}
                 useResizeHandler
               />
+              )}
             </CardContent>
           </Card>
         </Grid>
@@ -455,7 +539,7 @@ export default function LiveDashboardPage() {
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {decisionEvents.map((d, idx) => (
+                    {observationEvents.map((d, idx) => (
                       <TableRow key={String(d.idempotency_key ?? d.id ?? `${d.vehicle_id}-${d.sim_time}-${idx}`)}>
                         <TableCell>{String(d.sim_time ?? d.t)}</TableCell>
                         <TableCell>{String(d.vehicle_id ?? "—")}</TableCell>
@@ -463,7 +547,7 @@ export default function LiveDashboardPage() {
                         <TableCell>{String(d.waiting_s ?? "—")}</TableCell>
                       </TableRow>
                     ))}
-                    {decisionEvents.length === 0 && (
+                    {observationEvents.length === 0 && (
                       <TableRow><TableCell colSpan={4}>Aucune observation de véhicule reçue.</TableCell></TableRow>
                     )}
                   </TableBody>
@@ -472,6 +556,34 @@ export default function LiveDashboardPage() {
             </CardContent>
           </Card>
         </Grid>
+      </Grid>
+
+      <Grid container spacing={2}>
+        <Grid size={{ xs: 12, lg: 6 }}><Card><CardContent>
+          <Stack direction="row" spacing={0.75} alignItems="center"><Typography variant="h6">Décisions des feux</Typography><HelpTip label="Aide aux décisions" text="Chaque ligne indique un changement de phase demandé par le mode choisi. La transition passe ensuite par jaune et tout rouge." /></Stack>
+          {decisionLoadError && <Alert severity="warning">{decisionLoadError}</Alert>}
+          <Box sx={{ maxHeight: 260, overflow: "auto" }}><Table size="small"><TableHead><TableRow>
+            <TableCell><TableHelpHeader label="Temps simulé (s)" explanation="Instant de la décision depuis le début de la simulation." /></TableCell>
+            <TableCell><TableHelpHeader label="Intersection" explanation="Intersection dont le feu change de phase." /></TableCell>
+            <TableCell><TableHelpHeader label="Phase" explanation="Phase précédente puis phase choisie." /></TableCell>
+            <TableCell><TableHelpHeader label="Vert précédent (s)" explanation="Durée simulée du feu vert avant cette décision." /></TableCell>
+          </TableRow></TableHead><TableBody>{decisionEvents.map((d, idx) => <TableRow key={String(d.idempotency_key ?? `${d.intersection_id}-${d.t}-${idx}`)}>
+            <TableCell>{String(d.t ?? d.sim_time ?? "—")}</TableCell><TableCell>{String(d.intersection_id ?? "—")}</TableCell>
+            <TableCell>{String(d.previous_phase ?? d.from_phase ?? "—")} → {String(d.chosen_phase ?? d.to_phase ?? "—")}</TableCell><TableCell>{String(d.green_duration ?? "—")}</TableCell>
+          </TableRow>)}{decisionEvents.length === 0 && <TableRow><TableCell colSpan={4}>Aucune décision reçue pour le moment.</TableCell></TableRow>}</TableBody></Table></Box>
+        </CardContent></Card></Grid>
+        <Grid size={{ xs: 12, lg: 6 }}><Card><CardContent>
+          <Stack direction="row" spacing={0.75} alignItems="center"><Typography variant="h6">Alertes de supervision</Typography><HelpTip label="Aide aux alertes" text="La supervision signale une vitesse faible sur le boulevard ou des changements fréquents de phase. Les alertes sont enregistrées pour cette simulation." /></Stack>
+          {alertLoadError && <Alert severity="warning">{alertLoadError}</Alert>}
+          <Box sx={{ maxHeight: 260, overflow: "auto" }}><Table size="small"><TableHead><TableRow>
+            <TableCell><TableHelpHeader label="Temps simulé (s)" explanation="Instant simulé où le seuil a été franchi." /></TableCell>
+            <TableCell><TableHelpHeader label="Intersection" explanation="Intersection concernée par l’alerte." /></TableCell>
+            <TableCell><TableHelpHeader label="Alerte" explanation="Type et gravité du signalement." /></TableCell>
+          </TableRow></TableHead><TableBody>{alertEvents.map((a, idx) => <TableRow key={String(a.idempotency_key ?? idx)}>
+            <TableCell>{String(a.t ?? a.sim_time ?? "—")}</TableCell><TableCell>{String(a.intersection_id ?? "—")}</TableCell>
+            <TableCell>{a.alert_type === "LOW_BOULEVARD_SPEED" ? "Vitesse faible" : a.alert_type === "FREQUENT_PHASE_CHANGES" ? "Changements fréquents de phase" : String(a.alert_type ?? "Alerte")} · {a.severity === "CRITICAL" ? "Critique" : "Attention"}</TableCell>
+          </TableRow>)}{alertEvents.length === 0 && <TableRow><TableCell colSpan={3}>Aucune alerte reçue pour le moment.</TableCell></TableRow>}</TableBody></Table></Box>
+        </CardContent></Card></Grid>
       </Grid>
 
     </Stack>

@@ -29,6 +29,10 @@ public class SimulationRun {
     private Long expectedObservations;
     private Long expectedStates;
     private Long expectedDecisions;
+    private Long expectedIndicators;
+    private Long expectedLifecycleEvents;
+    private Boolean startedEventRecorded = Boolean.FALSE;
+    private Boolean finishedEventRecorded = Boolean.FALSE;
     @Column(name = "owner_id")
     private Long ownerId;
     @Column(length = 2000)
@@ -74,7 +78,16 @@ public class SimulationRun {
     public void setFinishedAt(Instant finishedAt) { this.finishedAt = finishedAt; }
     public Instant getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
-    public Boolean getComplete() { return complete; }
+    public Boolean getComplete() {
+        // Rows created before count verification was introduced must not be
+        // advertised as comparable just because an older code path set true.
+        return Boolean.TRUE.equals(complete)
+                && expectedObservations != null
+                && expectedStates != null
+                && expectedDecisions != null
+                && expectedIndicators != null
+                && expectedLifecycleEvents != null;
+    }
     public void setComplete(Boolean complete) { this.complete = complete; }
     public Long getExpectedObservations() { return expectedObservations; }
     public void setExpectedObservations(Long expectedObservations) { this.expectedObservations = expectedObservations; }
@@ -82,6 +95,14 @@ public class SimulationRun {
     public void setExpectedStates(Long expectedStates) { this.expectedStates = expectedStates; }
     public Long getExpectedDecisions() { return expectedDecisions; }
     public void setExpectedDecisions(Long expectedDecisions) { this.expectedDecisions = expectedDecisions; }
+    public Long getExpectedIndicators() { return expectedIndicators; }
+    public void setExpectedIndicators(Long expectedIndicators) { this.expectedIndicators = expectedIndicators; }
+    public Long getExpectedLifecycleEvents() { return expectedLifecycleEvents; }
+    public void setExpectedLifecycleEvents(Long expectedLifecycleEvents) { this.expectedLifecycleEvents = expectedLifecycleEvents; }
+    public Boolean getStartedEventRecorded() { return startedEventRecorded; }
+    public void setStartedEventRecorded(Boolean startedEventRecorded) { this.startedEventRecorded = startedEventRecorded; }
+    public Boolean getFinishedEventRecorded() { return finishedEventRecorded; }
+    public void setFinishedEventRecorded(Boolean finishedEventRecorded) { this.finishedEventRecorded = finishedEventRecorded; }
     public Long getOwnerId() { return ownerId; }
     public void setOwnerId(Long ownerId) { this.ownerId = ownerId; }
     public String getErrorMessage() { return errorMessage; }

@@ -15,8 +15,18 @@ class TrackingServiceTests(unittest.TestCase):
         self.assertEqual(indicator["travel_time"], 3)
         self.assertEqual(indicator["stops"], 1)
         self.assertEqual(indicator["approach_wait"], 2)
-        self.assertEqual(indicator["waiting_time"], 3)
+        self.assertEqual(indicator["waiting_time"], 2)
         self.assertTrue(indicator["waited_at_intersection"])
+
+    def test_waiting_time_uses_elapsed_simulated_seconds_not_sum_of_cumulative_samples(self):
+        observations = [
+            {"t": 0, "observation_type": "position", "position": 100, "speed": 0, "waiting_time": 1},
+            {"t": 2, "observation_type": "position", "position": 100, "speed": 0, "waiting_time": 2},
+            {"t": 5, "observation_type": "exit", "position": None, "speed": 0, "waiting_time": 0},
+        ]
+        indicator = build_vehicle_indicator(1, "veh.2", observations)
+        self.assertEqual(indicator["waiting_time"], 5)
+        self.assertEqual(indicator["approach_wait"], 5)
 
     def test_exit_observation_finalizes_vehicle_once(self):
         state = TrackingState()
@@ -79,7 +89,11 @@ class TrackingServiceTests(unittest.TestCase):
         state.apply({"event_type": "vehicle.observation", "simulation_id": 9, "vehicle_id": "B", "sim_time": 25, "observation_type": "exit"})
 
         finished_events = state.apply({"event_type": "simulation.finished", "simulation_id": 9, "sim_time": 60})
-        natures = {(e["scope"], e["target_id"], e["nature"]): e for e in finished_events}
+        natures = {
+            (e["scope"], e["target_id"], e["nature"]): e
+            for e in finished_events
+            if e.get("event_type") == "vehicle.indicators"
+        }
 
         self.assertIn(("segment", "250426641#1", "mean_speed"), natures)
         self.assertIn(("segment", "250426641#3", "mean_speed"), natures)
@@ -90,6 +104,54 @@ class TrackingServiceTests(unittest.TestCase):
         self.assertIn(("boulevard", "not_waited", "downstream_speed_profile"), natures)
         self.assertEqual(natures[("boulevard", "waited", "downstream_speed_profile")]["value"], 9.0)
         self.assertEqual(natures[("boulevard", "not_waited", "downstream_speed_profile")]["value"], 13.0)
+
+    def test_duplicate_observation_does_not_bias_segment_speed(self):
+        state = TrackingState()
+        event = {
+            "event_type": "vehicle.observation", "simulation_id": 10, "vehicle_id": "A",
+            "edge": "road-1", "sim_time": 1, "position_m": 10, "speed_ms": 2,
+            "observation_type": "position",
+        }
+        state.apply(event)
+        state.apply(event)
+        state.apply({**event, "sim_time": 2, "speed_ms": 10})
+        indicators = state.apply({"event_type": "simulation.finished", "simulation_id": 10, "sim_time": 3})
+        segment = next(i for i in indicators if i["nature"] == "mean_speed")
+        self.assertEqual(segment["value"], 6.0)
+
+    def test_finish_waits_for_expected_out_of_order_topic_messages_and_cleans_state(self):
+        state = TrackingState()
+        state.apply({
+            "event_type": "vehicle.observation", "simulation_id": 11, "vehicle_id": "A",
+            "edge": "road-1", "sim_time": 1, "position_m": 100, "speed_ms": 0,
+            "observation_type": "position",
+        })
+        finish = {
+            "event_type": "simulation.finished", "simulation_id": 11, "sim_time": 3,
+            "topic_counts": {"vehicle.observations": 2, "intersection.state": 1},
+        }
+        self.assertEqual(state.apply(finish), [])
+        self.assertIn((11, "A"), state.observations)
+
+        state.apply({
+            "event_type": "intersection.state", "simulation_id": 11, "intersection_id": "I1",
+            "sim_time": 2, "roads": [],
+        })
+        indicators = state.apply({
+            "event_type": "vehicle.observation", "simulation_id": 11, "vehicle_id": "A",
+            "edge": "road-1", "sim_time": 3, "position_m": 101, "speed_ms": 1,
+            "observation_type": "position",
+        })
+        self.assertTrue(indicators)
+        completion = next(event for event in indicators if event["event_type"] == "tracking.completed")
+        unique_indicator_keys = {
+            event["idempotency_key"]
+            for event in indicators
+            if event.get("event_type") == "vehicle.indicators"
+        }
+        self.assertEqual(completion["indicator_count"], len(unique_indicator_keys))
+        self.assertNotIn((11, "A"), state.observations)
+        self.assertFalse(any(key[0] == 11 for key in state.flow_counts))
 
 
 if __name__ == "__main__":

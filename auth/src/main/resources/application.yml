@@ -1,0 +1,15 @@
+server:
+  port: 8080
+auth:
+  jwt-secret: ${JWT_SECRET:}
+app:
+  admin-email: ${ADMIN_EMAIL:}
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://postgres:5432/traffic}
+    username: ${SPRING_DATASOURCE_USERNAME:pfa}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false

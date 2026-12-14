@@ -2,27 +2,30 @@ services:
   kafka:
     image: apache/kafka:3.8.0
     container_name: kafka
-    ports:
-      - "9092:9092"
-      - "29092:29092"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://:9092,PLAINTEXT_HOST://:29092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_RETENTION_HOURS: 168
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
 
   postgres:
     image: postgres:16
     container_name: postgres
-    ports:
-      - "5432:5432"
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-pfa}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your local .env file}
@@ -43,13 +46,20 @@ services:
     container_name: traffic-simulation
     working_dir: /app/simulation
     command: python -m uvicorn api:app --host 0.0.0.0 --port 8000
-    ports:
-      - "8000:8000"
     environment:
       SUMO_HOME: /usr/share/sumo
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    volumes:
+      - ./simulation/scenarios:/app/simulation/scenarios:ro
     depends_on:
-      - kafka
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
@@ -61,7 +71,9 @@ services:
     working_dir: /app/simulation
     command: python tracking_service.py --bootstrap kafka:9092
     depends_on:
-      - kafka
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
 
   supervision:
     build:
@@ -71,7 +83,8 @@ services:
     working_dir: /app/simulation
     command: python supervision_service.py --bootstrap kafka:9092
     depends_on:
-      - kafka
+      kafka:
+        condition: service_healthy
     restart: unless-stopped
 
   backend:
@@ -87,7 +100,6 @@ services:
       SIMULATION_API_URL: http://simulation:8000
       SCENARIOS_DIR: /app/scenarios
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in your local .env file (at least 32 characters)}
-      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
     volumes:
       - ./simulation/scenarios:/app/scenarios:ro
     healthcheck:
@@ -98,11 +110,11 @@ services:
       start_period: 15s
     depends_on:
       kafka:
-        condition: service_started
+        condition: service_healthy
       postgres:
         condition: service_healthy
       simulation:
-        condition: service_started
+        condition: service_healthy
     restart: on-failure
 
   gateway:
@@ -114,9 +126,12 @@ services:
       - "8080:8080"
     environment:
       MANAGER_SERVICE_URL: http://backend:8080
+      AUTH_SERVICE_URL: http://auth:8080
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-*}
     depends_on:
       backend:
+        condition: service_healthy
+      auth:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8080'"]
@@ -135,6 +150,30 @@ services:
     depends_on:
       gateway:
         condition: service_healthy
+
+  auth:
+    build:
+      context: .
+      dockerfile: auth/Dockerfile
+    container_name: traffic-auth
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/traffic
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-pfa}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your local .env file}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in your local .env file (at least 32 characters)}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8080'"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+    restart: on-failure
 
 volumes:
   pgdata:

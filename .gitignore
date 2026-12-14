@@ -29,4 +29,8 @@ simulation/stop_*.flag
 Thumbs.db
 
 **/target/
+.m2/
+
+# Local planning artifacts
+.github/modernize/
 

@@ -16,6 +16,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 
 import java.util.List;
 import java.util.Map;
+import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -85,7 +86,7 @@ class SimulationBackendTests {
                 "simulation_id", 101,
                 "type", "TERMINEE",
                 "steps_completed", 60,
-                "topic_counts", Map.of("vehicle.observations", 2, "intersection.state", 1, "signal.decisions", 0)
+                "topic_counts", Map.of("simulation.events", 2, "vehicle.observations", 2, "intersection.state", 1, "signal.decisions", 0)
         ));
         run = runs.findById(101).orElseThrow();
         assertEquals(SimulationState.TERMINEE, run.getState());
@@ -98,8 +99,84 @@ class SimulationBackendTests {
                 "sim_time", 6.0,
                 "observation_type", "exit"
         ));
+        listener.indicator(Map.of(
+                "simulation_id", 101,
+                "event_type", "tracking.completed",
+                "indicator_count", 0
+        ));
         run = runs.findById(101).orElseThrow();
         assertTrue(Boolean.TRUE.equals(run.getComplete()));
+    }
+
+    @Test
+    void finishedRunWithoutProducerCountsIsNotMarkedComplete() {
+        listener.simulation(Map.of(
+                "simulation_id", 102,
+                "type", "DEMARREE",
+                "scenario_id", "casablanca_medium",
+                "seed", 42,
+                "controller", "FIXED",
+                "steps_requested", 60
+        ));
+
+        listener.simulation(Map.of(
+                "simulation_id", 102,
+                "type", "TERMINEE",
+                "steps_completed", 60
+        ));
+
+        SimulationRun run = runs.findById(102).orElseThrow();
+        assertEquals(SimulationState.TERMINEE, run.getState());
+        assertFalse(Boolean.TRUE.equals(run.getComplete()));
+
+        SimulationRun legacyRun = new SimulationRun(103);
+        legacyRun.setState(SimulationState.TERMINEE);
+        legacyRun.setComplete(Boolean.TRUE);
+        assertFalse(Boolean.TRUE.equals(legacyRun.getComplete()));
+    }
+
+    @Test
+    void launchTransitionPreservesStartEventRecordedWhileCommandReturns() {
+        SimulationRun run = new SimulationRun(104);
+        runs.save(run);
+        listener.simulation(Map.of("simulation_id", 104, "type", "DEMARREE", "steps_completed", 0));
+
+        int updated = runs.transitionIfState(104, SimulationState.EN_PREPARATION,
+                SimulationState.EN_COURS, SimulationState.EN_COURS.name(), Instant.now());
+
+        assertEquals(0, updated); // Kafka already advanced the state.
+        assertTrue(Boolean.TRUE.equals(runs.findById(104).orElseThrow().getStartedEventRecorded()));
+
+        SimulationRun preparing = new SimulationRun(106);
+        preparing.setStartedEventRecorded(Boolean.TRUE);
+        runs.save(preparing);
+        assertEquals(1, runs.transitionIfState(106, SimulationState.EN_PREPARATION,
+                SimulationState.EN_COURS, SimulationState.EN_COURS.name(), Instant.now()));
+        SimulationRun transitioned = runs.findById(106).orElseThrow();
+        assertEquals(SimulationState.EN_COURS, transitioned.getState());
+        assertTrue(Boolean.TRUE.equals(transitioned.getStartedEventRecorded()));
+    }
+
+    @Test
+    void lateStartEventCompletesRunWithoutResettingItsElapsedTime() {
+        SimulationRun run = new SimulationRun(105);
+        run.setState(SimulationState.TERMINEE);
+        run.setStepsCompleted(300);
+        run.setExpectedLifecycleEvents(2L);
+        run.setExpectedObservations(0L);
+        run.setExpectedStates(0L);
+        run.setExpectedDecisions(0L);
+        run.setExpectedIndicators(0L);
+        run.setFinishedEventRecorded(Boolean.TRUE);
+        runs.save(run);
+
+        listener.simulation(Map.of("simulation_id", 105, "type", "DEMARREE", "steps_completed", 0));
+
+        SimulationRun updated = runs.findById(105).orElseThrow();
+        assertEquals(SimulationState.TERMINEE, updated.getState());
+        assertEquals(300, updated.getStepsCompleted());
+        assertTrue(Boolean.TRUE.equals(updated.getStartedEventRecorded()));
+        assertTrue(Boolean.TRUE.equals(updated.getComplete()));
     }
 
     @Test
@@ -122,6 +199,7 @@ class SimulationBackendTests {
         fixed.setController("FIXED");
         fixed.setStepsRequested(600);
         fixed.setState(SimulationState.TERMINEE);
+        setExpectedCounts(fixed);
         fixed.setComplete(Boolean.TRUE);
         runs.save(fixed);
 
@@ -131,6 +209,7 @@ class SimulationBackendTests {
         mp.setController("MAXPRESSURE");
         mp.setStepsRequested(600);
         mp.setState(SimulationState.TERMINEE);
+        setExpectedCounts(mp);
         mp.setComplete(Boolean.TRUE);
         runs.save(mp);
 
@@ -139,7 +218,7 @@ class SimulationBackendTests {
         fVeh.setKind("vehicle");
         fVeh.setNature("vehicle_summary");
         fVeh.setIdempotencyKey("201:vehicle:v1");
-        fVeh.setPayload("{\"waiting_time\": 20.0, \"approach_wait\": 15.0, \"travel_time\": 50.0, \"mean_speed\": 10.0, \"stops\": 2}");
+        fVeh.setPayload("{\"waiting_time\": 100.0, \"approach_wait\": 15.0, \"travel_time\": 50.0, \"mean_speed\": 3.0, \"stops\": 2}");
         indicators.save(fVeh);
 
         VehicleIndicator mVeh = new VehicleIndicator();
@@ -147,8 +226,15 @@ class SimulationBackendTests {
         mVeh.setKind("vehicle");
         mVeh.setNature("vehicle_summary");
         mVeh.setIdempotencyKey("202:vehicle:v1");
-        mVeh.setPayload("{\"waiting_time\": 10.0, \"approach_wait\": 8.0, \"travel_time\": 40.0, \"mean_speed\": 12.0, \"stops\": 1}");
+        mVeh.setPayload("{\"waiting_time\": 200.0, \"approach_wait\": 8.0, \"travel_time\": 40.0, \"mean_speed\": 4.0, \"stops\": 1}");
         indicators.save(mVeh);
+
+        saveWindowIndicator(201, "mean_wait", 20.0);
+        saveWindowIndicator(201, "max_wait", 30.0);
+        saveWindowIndicator(201, "mean_speed", 10.0);
+        saveWindowIndicator(202, "mean_wait", 10.0);
+        saveWindowIndicator(202, "max_wait", 15.0);
+        saveWindowIndicator(202, "mean_speed", 12.0);
 
         Map<String, Object> result = comparison.compare(201, 202);
         @SuppressWarnings("unchecked")
@@ -156,6 +242,7 @@ class SimulationBackendTests {
                 (Map<String, ComparisonService.MetricGap>) result.get("gaps");
         assertEquals(-10.0, gaps.get("meanWaitingTime").absoluteGap());
         assertEquals(-0.5, gaps.get("meanWaitingTime").relativeGap());
+        assertEquals(-15.0, gaps.get("maxWaitingTime").absoluteGap());
         assertEquals(2.0, gaps.get("meanSpeed").absoluteGap());
         assertEquals(0.2, gaps.get("meanSpeed").relativeGap());
 
@@ -175,5 +262,26 @@ class SimulationBackendTests {
         assertEquals(5.0, stats.get("meanWaitingTime").get("stdDev"));
         assertEquals(10.0, stats.get("meanSpeed").get("mean"));
         assertEquals(2.0, stats.get("meanSpeed").get("stdDev"));
+    }
+
+    private void saveWindowIndicator(int runId, String nature, double value) {
+        VehicleIndicator indicator = new VehicleIndicator();
+        indicator.setRunId(runId);
+        indicator.setKind(nature);
+        indicator.setNature(nature);
+        indicator.setIdempotencyKey(runId + ":" + nature);
+        indicator.setValeur(value);
+        indicator.setPayload("{\"value\":" + value + "}");
+        indicators.save(indicator);
+    }
+
+    private void setExpectedCounts(SimulationRun run) {
+        run.setExpectedObservations(0L);
+        run.setExpectedStates(0L);
+        run.setExpectedDecisions(0L);
+        run.setExpectedIndicators(0L);
+        run.setExpectedLifecycleEvents(2L);
+        run.setStartedEventRecorded(Boolean.TRUE);
+        run.setFinishedEventRecorded(Boolean.TRUE);
     }
 }

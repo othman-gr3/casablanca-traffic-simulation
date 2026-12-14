@@ -43,6 +43,7 @@ class IntersectionConfig:
     tls_id: str
     stop_line_m: float
     vert_min: int
+    vert_max: int
     jaune: int
     tout_rouge: int
     approches: tuple[ApproachConfig, ...]
@@ -107,6 +108,7 @@ def load_scenario(scenario_id: str, scenarios_dir: Path | str | None = None) -> 
                     tls_id=i["tls_id"],
                     stop_line_m=float(i["stop_line_m"]),
                     vert_min=int(i.get("vert_min", 10)),
+                    vert_max=int(i.get("vert_max", 60)),
                     jaune=int(i.get("jaune", 3)),
                     tout_rouge=int(i.get("tout_rouge", 2)),
                     approches=tuple(

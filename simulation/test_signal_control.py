@@ -113,6 +113,25 @@ class SignalControlTests(unittest.TestCase):
         self.assertTrue(movements[0][0].is_exit)
         self.assertFalse(movements[1][0].is_exit)
 
+    def test_duplicate_movement_prefers_protected_green_and_permissive_is_weighted(self):
+        links = [(('in_0', 'out_0', ':a'),), (('in_0', 'out_0', ':b'),), (('side_0', 'exit_0', ':c'),)]
+        movements = build_phase_movements(['Ggg'], links, exit_edges={'exit'})
+        self.assertEqual(len(movements[0]), 2)
+        self.assertEqual(movements[0][0].weight, 1.0)
+        self.assertEqual(movements[0][1].weight, 0.5)
+        ctrl = MaxPressureController('I1', 'tls', SignalStateMachine(['Ggg']), movements)
+        self.assertEqual(ctrl.compute_pressures({'in_0': 4, 'side_0': 4}), [6.0])
+
+    def test_max_green_forces_a_safe_alternate_phase(self):
+        sm = SignalStateMachine(['Gr', 'rG'], vert_min=2, jaune=3, tout_rouge=2)
+        ctrl = MaxPressureController('I1', 'tls', sm,
+            [[Movement('busy', None, True)], [Movement('quiet', None, True)]], vert_max=5)
+        for t in range(5):
+            self.assertIsNone(ctrl.decide(t, {'busy': 10, 'quiet': 0})[1])
+        _, decision = ctrl.decide(5, {'busy': 10, 'quiet': 0})
+        self.assertEqual((decision['from'], decision['to']), (0, 1))
+        self.assertEqual(sm.signal, SIGNAL_JAUNE)
+
     def test_scenario_loader_loads_casablanca_scenarios_in_sorted_intersection_order(self):
         scenarios = list_scenarios()
         ids = [s["id"] for s in scenarios]

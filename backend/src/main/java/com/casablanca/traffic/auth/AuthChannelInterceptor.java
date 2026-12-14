@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
 
 @Component
 public class AuthChannelInterceptor implements ChannelInterceptor {
-    private static final Pattern PRIVATE_CHANNEL = Pattern.compile("^/topic/simulations/(\\d+)/(observations|intersections|indicators)$");
+    private static final Pattern PRIVATE_CHANNEL = Pattern.compile("^/topic/simulations/(\\d+)/(observations|intersections|indicators|decisions|alerts)$");
     private final AuthTokenService tokens;
     private final SimulationRunRepository runs;
 
@@ -45,6 +45,8 @@ public class AuthChannelInterceptor implements ChannelInterceptor {
             int runId = Integer.parseInt(matcher.group(1));
             boolean allowed = runs.findByRunIdAndOwnerId(runId, id).isPresent();
             if (!allowed) throw new MessageDeliveryException(message, "Abonnement refusé : simulation introuvable.");
+        } else if (StompCommand.SEND.equals(accessor.getCommand())) {
+            throw new MessageDeliveryException(message, "Publication client interdite sur les canaux de simulation.");
         }
         return message;
     }

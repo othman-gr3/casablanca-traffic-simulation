@@ -175,8 +175,7 @@ export default function AnalysisPage() {
             <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ mb: 2 }}>
               <Chip label={`Temps de parcours : ${String(vehIndicatorPayload.travel_time ?? "—")} s`} size="small" />
               <Chip label={`Arrêts : ${String(vehIndicatorPayload.stops ?? "—")}`} size="small" />
-              <Chip label={`Attente à l’approche : ${String(vehIndicatorPayload.approach_wait ?? "—")} s`} size="small" />
-              <Chip label={`Attente cumulée : ${String(vehIndicatorPayload.waiting_time ?? "—")} s`} size="small" />
+              <Chip label={`Attente cumulée à l’intersection : ${String(vehIndicatorPayload.approach_wait ?? "—")} s`} size="small" />
               <Chip label={`Vitesse moyenne : ${Number(vehIndicatorPayload.mean_speed ?? 0).toFixed(2)} m/s`} size="small" />
             </Stack>
           )}
@@ -191,6 +190,7 @@ export default function AnalysisPage() {
                   mode: "lines+markers",
                   name: "Vitesse en fonction du temps",
                   line: { color: "#1976d2" },
+                  hovertemplate: "Temps simulé : %{x:.0f} s<br>Vitesse : %{y:.2f} m/s<extra></extra>",
                 }]}
                 layout={{
                   title: "Vitesse du véhicule en fonction du temps",
@@ -212,6 +212,7 @@ export default function AnalysisPage() {
                   mode: "lines+markers",
                   name: "Vitesse en fonction de la distance",
                   line: { color: "#176b82" },
+                  hovertemplate: "Distance : %{x:.1f} m<br>Vitesse : %{y:.2f} m/s<extra></extra>",
                 }]}
                 layout={{
                   title: "Vitesse du véhicule en fonction de la distance",
@@ -241,6 +242,7 @@ export default function AnalysisPage() {
                   x: spaceTime.times,
                   y: spaceTime.positions,
                   text: spaceTime.vehicleIds,
+                  customdata: spaceTime.speeds,
                   type: "scatter",
                   mode: "markers",
                   marker: {
@@ -252,6 +254,7 @@ export default function AnalysisPage() {
                     showscale: true,
                     colorbar: { title: "m/s" },
                   },
+                  hovertemplate: "Véhicule : %{text}<br>Temps simulé : %{x:.0f} s<br>Position : %{y:.1f} m<br>Vitesse : %{customdata:.2f} m/s<extra></extra>",
                 }]}
                 layout={{
                   title: "Trajectoires sur le boulevard selon le temps et la distance",
@@ -279,18 +282,22 @@ export default function AnalysisPage() {
                   {
                     x: downstreamProfiles.waited.map((b) => b.dx_m),
                     y: downstreamProfiles.waited.map((b) => b.mean_speed),
+                    customdata: downstreamProfiles.waited.map((b) => b.samples),
                     type: "scatter",
                     mode: "lines+markers",
                     name: "Véhicules ayant attendu",
                     line: { color: "#d32f2f" },
+                    hovertemplate: "Véhicules ayant attendu<br>Distance après le feu : %{x:.0f} m<br>Vitesse moyenne : %{y:.2f} m/s<br>Observations : %{customdata}<extra></extra>",
                   },
                   {
                     x: downstreamProfiles.notWaited.map((b) => b.dx_m),
                     y: downstreamProfiles.notWaited.map((b) => b.mean_speed),
+                    customdata: downstreamProfiles.notWaited.map((b) => b.samples),
                     type: "scatter",
                     mode: "lines+markers",
                     name: "Véhicules sans attente",
                     line: { color: "#2e7d32" },
+                    hovertemplate: "Véhicules sans attente<br>Distance après le feu : %{x:.0f} m<br>Vitesse moyenne : %{y:.2f} m/s<br>Observations : %{customdata}<extra></extra>",
                   },
                 ]}
                 layout={{
@@ -298,7 +305,8 @@ export default function AnalysisPage() {
                   xaxis: { title: "Distance en aval de la ligne d’arrêt (m)" },
                   yaxis: { title: "Vitesse moyenne (m/s)" },
                   autosize: true,
-                  margin: { l: 55, r: 20, t: 45, b: 45 },
+                  legend: { orientation: "h", x: 0, y: -0.24, xanchor: "left", yanchor: "top" },
+                  margin: { l: 55, r: 20, t: 45, b: 85 },
                 }}
                 style={{ width: "100%", height: "380px" }}
                 useResizeHandler

@@ -4,7 +4,7 @@
   "reseau": "casablanca",
   "niveau_demande": "FAIBLE",
   "duree_simulee": 3600,
-  "seed_default": 42,
+  "seed_default": 77,
   "net_file": "../net.net.xml",
   "route_file": "flows_low.rou.xml",
   "boulevard": {
@@ -25,6 +25,7 @@
       "tls_id": "cluster_2568696260_2568696357_428420353_428420354",
       "stop_line_m": 177.62,
       "vert_min": 10,
+      "vert_max": 60,
       "jaune": 3,
       "tout_rouge": 2,
       "approches": [

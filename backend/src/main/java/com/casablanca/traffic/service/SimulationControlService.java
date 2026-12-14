@@ -147,9 +147,12 @@ public class SimulationControlService {
             throw new BadGatewayException("Le service de simulation est indisponible ou n’a pas pu démarrer la simulation");
         }
 
-        run.setState(SimulationState.EN_COURS);
-        run.setUpdatedAt(Instant.now());
-        return runs.save(run);
+        // The simulation may publish its start (or even finish) event before
+        // the HTTP command returns. Update only lifecycle fields so a stale
+        // in-memory run cannot erase Kafka flags or expected event counts.
+        runs.transitionIfState(runId, SimulationState.EN_PREPARATION,
+                SimulationState.EN_COURS, SimulationState.EN_COURS.name(), Instant.now());
+        return runs.findById(runId).orElseThrow(() -> new NotFoundException("Simulation introuvable : " + runId));
     }
 
     public Map<String, Object> start(int runId, String controller, int steps, double delay, boolean dryRun) {
@@ -172,10 +175,10 @@ public class SimulationControlService {
         } catch (RestClientException ex) {
             throw new BadGatewayException("Le service de simulation est indisponible pendant l’arrêt");
         }
-        run.setState(SimulationState.ARRETEE);
-        run.setFinishedAt(Instant.now());
-        run.setUpdatedAt(Instant.now());
-        return runs.save(run);
+        Instant stoppedAt = Instant.now();
+        runs.stopIfActive(runId, List.of(SimulationState.EN_PREPARATION, SimulationState.EN_COURS),
+                SimulationState.ARRETEE, SimulationState.ARRETEE.name(), stoppedAt, stoppedAt);
+        return runs.findById(runId).orElseThrow(() -> new NotFoundException("Simulation introuvable : " + runId));
     }
 
     public Map<String, Object> stop(int runId) {

@@ -10,6 +10,7 @@ import com.casablanca.traffic.model.VehicleIndicator;
 import com.casablanca.traffic.model.VehicleObservation;
 import com.casablanca.traffic.repository.IntersectionStateRepository;
 import com.casablanca.traffic.repository.SignalDecisionRepository;
+import com.casablanca.traffic.repository.SupervisionAlertRepository;
 import com.casablanca.traffic.repository.VehicleIndicatorRepository;
 import com.casablanca.traffic.repository.VehicleObservationRepository;
 import com.casablanca.traffic.service.CampaignService;
@@ -36,6 +37,7 @@ public class SimulationController {
     private final VehicleObservationRepository observations;
     private final IntersectionStateRepository states;
     private final SignalDecisionRepository decisions;
+    private final SupervisionAlertRepository alerts;
     private final VehicleIndicatorRepository indicators;
     private final ActivityLogRepository activity;
 
@@ -47,6 +49,7 @@ public class SimulationController {
             VehicleObservationRepository observations,
             IntersectionStateRepository states,
             SignalDecisionRepository decisions,
+            SupervisionAlertRepository alerts,
             VehicleIndicatorRepository indicators,
             ActivityLogRepository activity) {
         this.scenarios = scenarios;
@@ -56,6 +59,7 @@ public class SimulationController {
         this.observations = observations;
         this.states = states;
         this.decisions = decisions;
+        this.alerts = alerts;
         this.indicators = indicators;
         this.activity = activity;
     }
@@ -139,6 +143,12 @@ public class SimulationController {
     public List<?> simulationDecisions(@PathVariable int id) {
         control.getOrThrow(id);
         return decisions.findByRunIdOrderBySimulationTimeAsc(id);
+    }
+
+    @GetMapping("/simulations/{id}/alerts")
+    public List<?> simulationAlerts(@PathVariable int id) {
+        control.getOrThrow(id);
+        return alerts.findByRunIdOrderBySimulationTimeAsc(id);
     }
 
     @GetMapping("/simulations/{id}/observations")

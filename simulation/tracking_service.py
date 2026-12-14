@@ -1,6 +1,6 @@
 """Kafka tracking service: rebuilds vehicle trajectories and computes fluidity indicators."""
 import argparse
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 import json
 
 from scenario_loader import load_scenario
@@ -81,11 +81,23 @@ def build_vehicle_indicator(
     exits = [o for o in normalized if o["observation_type"] == "exit"]
     last = exits[-1] if exits else normalized[-1]
 
-    approach_wait = sum(
-        1
-        for o in position_observations
-        if o["speed"] < STOP_SPEED and o["position"] is not None and o["position"] <= stop_line + 5
+    last_observation_time = max(
+        (o["t"] for o in exits),
+        default=position_observations[-1]["t"] if position_observations else last["t"],
     )
+    total_waiting_time = 0.0
+    approach_wait = 0.0
+    for index, observation in enumerate(position_observations):
+        next_time = (
+            position_observations[index + 1]["t"]
+            if index + 1 < len(position_observations)
+            else last_observation_time
+        )
+        stopped_seconds = max(0.0, next_time - observation["t"])
+        if observation["speed"] < STOP_SPEED:
+            total_waiting_time += stopped_seconds
+            if observation["position"] is not None and observation["position"] <= stop_line + 5:
+                approach_wait += stopped_seconds
     waited_at_intersection = approach_wait > 0
     downstream_points = [
         {
@@ -134,7 +146,7 @@ def build_vehicle_indicator(
             for o in position_observations
         ],
         "downstream_speed_profile": downstream_points,
-        "waiting_time": float(sum(o["waiting_time"] for o in position_observations)),
+        "waiting_time": float(total_waiting_time),
     }
 
 
@@ -244,10 +256,16 @@ class CalculateurIndicateurs:
         self.downstream_bins: dict[tuple[int, bool, int], list[float]] = defaultdict(list)
         self.latest_time: dict[int, float] = {}
         self.emitted_windows: set[tuple[int, int]] = set()
+        self.seen_observation_keys: set[tuple[int, str, float, str]] = set()
+        self.seen_intersection_keys: set[tuple[int, str, float]] = set()
 
     def record_observation(self, event: dict) -> None:
         run_id = _run_id(event)
         t = _obs_time(event)
+        key = (run_id, str(event.get("vehicle_id", "")), t, event.get("observation_type", "position"))
+        if key in self.seen_observation_keys:
+            return
+        self.seen_observation_keys.add(key)
         self.latest_time[run_id] = max(t, self.latest_time.get(run_id, t))
         if event.get("observation_type", "position") != "position":
             return
@@ -259,6 +277,11 @@ class CalculateurIndicateurs:
     def record_intersection_state(self, event: dict) -> None:
         run_id = _run_id(event)
         t = _obs_time(event)
+        intersection_id = str(event.get("intersection_id", "I1"))
+        event_key = (run_id, intersection_id, t)
+        if event_key in self.seen_intersection_keys:
+            return
+        self.seen_intersection_keys.add(event_key)
         self.latest_time[run_id] = max(t, self.latest_time.get(run_id, t))
         w = flow_window_start(t, self.window_seconds)
         for road in event.get("roads", []):
@@ -390,10 +413,91 @@ class TrackingState:
         self.observations = self.suivi.observations
         self.flow_counts = self.calculateur.flow_counts
         self.published_vehicle_keys = self.suivi.closed_keys
+        self.pending_finishes: dict[int, dict] = {}
+        self.finalized_runs: OrderedDict[int, None] = OrderedDict()
+        self.emitted_indicator_keys: dict[int, set[str]] = defaultdict(set)
+
+    def _remember_indicators(self, run_id: int, indicators: list[dict]) -> None:
+        keys = self.emitted_indicator_keys[run_id]
+        for indicator in indicators:
+            if indicator.get("event_type") == "vehicle.indicators" and indicator.get("idempotency_key"):
+                keys.add(str(indicator["idempotency_key"]))
+
+    def _seen_count(self, keys: set, run_id: int) -> int:
+        return sum(1 for key in keys if key[0] == run_id)
+
+    def _finish_if_complete(self, run_id: int) -> list[dict]:
+        finish = self.pending_finishes.get(run_id)
+        if finish is None:
+            return []
+        counts = finish.get("topic_counts")
+        expected_observations = counts.get(TOPIC_OBSERVATIONS) if isinstance(counts, dict) else None
+        expected_intersections = counts.get(TOPIC_INTERSECTION) if isinstance(counts, dict) else None
+        if expected_observations is not None and self._seen_count(self.suivi.seen_obs_keys, run_id) < int(expected_observations):
+            return []
+        if expected_intersections is not None and self._seen_count(self.calculateur.seen_intersection_keys, run_id) < int(expected_intersections):
+            return []
+
+        emitted = []
+        for closed in self.suivi.cloturerTout(run_id):
+            emitted.append(closed)
+            self.calculateur.record_vehicle_indicator(closed)
+        emitted.extend(self.calculateur.flush_completed_windows(run_id, up_to_window=None))
+        emitted.extend(self.calculateur.build_downstream_profiles(run_id, _obs_time(finish)))
+        self._remember_indicators(run_id, emitted)
+        emitted.append({
+            "schema_version": 1,
+            "event_type": "tracking.completed",
+            "simulation_id": run_id,
+            "run_id": run_id,
+            "sim_time": _obs_time(finish),
+            "indicator_count": len(self.emitted_indicator_keys.get(run_id, set())),
+            "idempotency_key": f"{run_id}:tracking-complete",
+        })
+        self.pending_finishes.pop(run_id, None)
+        self.finalized_runs[run_id] = None
+        self.finalized_runs.move_to_end(run_id)
+        if len(self.finalized_runs) > 5000:
+            self.finalized_runs.popitem(last=False)
+        self.emitted_indicator_keys.pop(run_id, None)
+        self._clear_run_state(run_id)
+        return emitted
+
+    def _clear_run_state(self, run_id: int) -> None:
+        for key in [key for key in self.suivi.observations if key[0] == run_id]:
+            self.suivi.observations.pop(key, None)
+        self.suivi.seen_obs_keys.difference_update({key for key in self.suivi.seen_obs_keys if key[0] == run_id})
+        self.suivi.closed_keys.difference_update({key for key in self.suivi.closed_keys if key[0] == run_id})
+        self.suivi.stop_lines.pop(run_id, None)
+        self.suivi.downstream_limits.pop(run_id, None)
+        for key in [key for key in self.calculateur.segment_speeds if key[0] == run_id]:
+            self.calculateur.segment_speeds.pop(key, None)
+        for key in [key for key in self.calculateur.approach_samples if key[0] == run_id]:
+            self.calculateur.approach_samples.pop(key, None)
+        self.calculateur.seen_approach_times.difference_update(
+            {key for key in self.calculateur.seen_approach_times if key[0] == run_id}
+        )
+        for key in [key for key in self.calculateur.flow_counts if key[0] == run_id]:
+            self.calculateur.flow_counts.pop(key, None)
+        for key in [key for key in self.calculateur.downstream_bins if key[0] == run_id]:
+            self.calculateur.downstream_bins.pop(key, None)
+        self.calculateur.latest_time.pop(run_id, None)
+        self.calculateur.emitted_windows.difference_update(
+            {key for key in self.calculateur.emitted_windows if key[0] == run_id}
+        )
+        self.calculateur.seen_observation_keys.difference_update(
+            {key for key in self.calculateur.seen_observation_keys if key[0] == run_id}
+        )
+        self.calculateur.seen_intersection_keys.difference_update(
+            {key for key in self.calculateur.seen_intersection_keys if key[0] == run_id}
+        )
 
     def apply(self, event: dict) -> list[dict]:
         event_type = event.get("event_type")
         run_id = _run_id(event)
+
+        if run_id in self.finalized_runs:
+            return []
 
         if event_type == "simulation.started":
             self.suivi.configure_run(run_id, event.get("scenario_id"))
@@ -409,22 +513,24 @@ class TrackingState:
                     emitted.extend(self.calculateur.record_vehicle_indicator(closed))
             current_w = flow_window_start(_obs_time(event))
             emitted.extend(self.calculateur.flush_completed_windows(run_id, up_to_window=current_w))
+            self._remember_indicators(run_id, emitted)
+            emitted.extend(self._finish_if_complete(run_id))
             return emitted
 
         if event_type == "intersection.state":
             self.calculateur.record_intersection_state(event)
             current_w = flow_window_start(_obs_time(event))
-            return self.calculateur.flush_completed_windows(run_id, up_to_window=current_w)
+            emitted = self.calculateur.flush_completed_windows(run_id, up_to_window=current_w)
+            self._remember_indicators(run_id, emitted)
+            emitted.extend(self._finish_if_complete(run_id))
+            return emitted
 
         if event_type == "simulation.finished":
-            emitted = []
-            for closed in self.suivi.cloturerTout(run_id):
-                emitted.append(closed)
-                self.calculateur.record_vehicle_indicator(closed)
-            emitted.extend(self.calculateur.flush_completed_windows(run_id, up_to_window=None))
-            end_t = _obs_time(event)
-            emitted.extend(self.calculateur.build_downstream_profiles(run_id, end_t))
-            return emitted
+            self.pending_finishes[run_id] = event
+            if len(self.pending_finishes) > 5000:
+                oldest_run_id = next(iter(self.pending_finishes))
+                self.pending_finishes.pop(oldest_run_id, None)
+            return self._finish_if_complete(run_id)
 
         return []
 
@@ -439,7 +545,7 @@ class KafkaIndicatorPublisher:
             TOPIC_SIMULATION,
             bootstrap_servers=servers,
             auto_offset_reset="earliest",
-            enable_auto_commit=True,
+            enable_auto_commit=False,
             group_id="vehicle-tracking",
             value_deserializer=lambda b: json.loads(b.decode("utf-8")),
         )
@@ -455,19 +561,38 @@ class KafkaIndicatorPublisher:
         self.producer.close()
         self.consumer.close()
 
-    def publish(self, indicators: list[dict]) -> None:
+    def publish(self, indicators: list[dict]):
+        futures = []
         for indicator in indicators:
             key = str(indicator.get("simulation_id", indicator["run_id"]))
-            self.producer.send(TOPIC_INDICATORS, key=key, value=indicator)
+            futures.append(self.producer.send(TOPIC_INDICATORS, key=key, value=indicator))
+        return futures
 
 
 def run_kafka(args, state: TrackingState) -> None:
     publisher = KafkaIndicatorPublisher(args.bootstrap)
     print("Tracking service started")
     try:
-        for message in publisher.consumer:
-            indicators = state.apply(message.value)
-            publisher.publish(indicators)
+        # The trajectory state is in memory, so replay retained source events
+        # from the beginning after a restart. Indicator idempotency keys make
+        # the replay safe and rebuild state for simulations that were active.
+        while not publisher.consumer.assignment():
+            publisher.consumer.poll(timeout_ms=100)
+        publisher.consumer.seek_to_beginning(*publisher.consumer.assignment())
+        while True:
+            records = publisher.consumer.poll(timeout_ms=1000, max_records=500)
+            futures = []
+            for messages in records.values():
+                for message in messages:
+                    futures.extend(publisher.publish(state.apply(message.value)))
+            # Commit source offsets only after every derived event has reached
+            # Kafka. A crash before commit replays the batch; backend writes are
+            # idempotent by key.
+            for future in futures:
+                future.get(timeout=15)
+            publisher.producer.flush()
+            if records:
+                publisher.consumer.commit()
     except KeyboardInterrupt:
         print("Stopping tracking service")
     finally:

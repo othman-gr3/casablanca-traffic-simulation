@@ -29,6 +29,20 @@ public interface SimulationRunRepository extends JpaRepository<SimulationRun, In
     @Query("SELECT COALESCE(MAX(s.runId), 0) FROM SimulationRun s")
     Integer findMaxRunId();
 
+    @Modifying(clearAutomatically = true)
+    @Transactional
+    @Query("UPDATE SimulationRun s SET s.state = :nextState, s.status = :nextStatus, s.updatedAt = :updatedAt WHERE s.runId = :runId AND s.state = :expectedState")
+    int transitionIfState(@Param("runId") Integer runId, @Param("expectedState") SimulationState expectedState,
+                          @Param("nextState") SimulationState nextState, @Param("nextStatus") String nextStatus,
+                          @Param("updatedAt") Instant updatedAt);
+
+    @Modifying(clearAutomatically = true)
+    @Transactional
+    @Query("UPDATE SimulationRun s SET s.state = :nextState, s.status = :nextStatus, s.finishedAt = :finishedAt, s.updatedAt = :updatedAt WHERE s.runId = :runId AND s.state IN :activeStates")
+    int stopIfActive(@Param("runId") Integer runId, @Param("activeStates") Collection<SimulationState> activeStates,
+                     @Param("nextState") SimulationState nextState, @Param("nextStatus") String nextStatus,
+                     @Param("finishedAt") Instant finishedAt, @Param("updatedAt") Instant updatedAt);
+
     @Modifying
     @Transactional
     @Query("UPDATE SimulationRun s SET s.updatedAt = :updatedAt WHERE s.runId = :runId")

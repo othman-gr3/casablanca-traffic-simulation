@@ -11,5 +11,8 @@ spring:
     listener:
       auto-startup: false
 
+auth:
+  jwt-secret: test-only-jwt-secret-for-local-tests-12345
+
 simulation:
   api-url: http://localhost:8000

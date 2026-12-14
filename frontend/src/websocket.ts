@@ -1,8 +1,8 @@
-import { Client, type IMessage, type StompSubscription } from "@stomp/stompjs";
+import { Client, ReconnectionTimeMode, type IMessage, type StompSubscription } from "@stomp/stompjs";
 import SockJS from "sockjs-client";
 import { WEBSOCKET_URL } from "./api";
 
-export type TrafficChannel = "observations" | "intersections" | "indicators";
+export type TrafficChannel = "observations" | "intersections" | "indicators" | "decisions" | "alerts";
 export type TrafficEvent = Record<string, unknown>;
 
 function accessToken(): string {
@@ -15,11 +15,11 @@ export function createTrafficConnection(
   onConnectionChange?: (connected: boolean) => void,
 ): Client {
   let subscriptions: StompSubscription[] = [];
-  const lastTime = new Map<TrafficChannel, number>();
   const seen = new Set<string>();
   const client = new Client({
     webSocketFactory: () => new SockJS(WEBSOCKET_URL),
     connectHeaders: { Authorization: `Bearer ${accessToken()}` },
+    reconnectTimeMode: ReconnectionTimeMode.EXPONENTIAL,
     reconnectDelay: 1000,
     maxReconnectDelay: 15000,
     onConnect: () => {
@@ -31,22 +31,25 @@ export function createTrafficConnection(
         (frame: IMessage) => {
           try {
             const event = JSON.parse(frame.body) as TrafficEvent;
-            const dedupeKey = String(event.idempotency_key ?? event.id ?? `${channel}:${frame.body}`);
+            const eventKey = event.idempotency_key ?? event.id ?? frame.body;
+            const dedupeKey = `${channel}:${String(eventKey)}`;
             if (seen.has(dedupeKey)) return;
             seen.add(dedupeKey);
-            if (seen.size > 5000) seen.clear();
-            const time = Number(event.sim_time ?? event.t);
-            const previous = lastTime.get(channel);
-            // Ignore stale snapshots while retaining same-time events with distinct IDs.
-            if (Number.isFinite(time) && previous !== undefined && time < previous) return;
-            if (Number.isFinite(time)) lastTime.set(channel, Math.max(previous ?? time, time));
+            // Keep a bounded LRU-like dedupe window; clearing the whole set
+            // would allow a burst of old at-least-once deliveries to reappear.
+            if (seen.size > 5000) {
+              const oldest = seen.values().next().value;
+              if (oldest !== undefined) seen.delete(oldest);
+            }
+            // Keep out-of-order events. Consumers sort by simulated time so an
+            // older delivery is not silently lost after a reconnect/rebalance.
             onEvent(channel, event);
           } catch {
             // Ignore malformed frames; subsequent valid events remain processable.
           }
         },
       );
-      subscriptions.push(subscribe("observations"), subscribe("intersections"), subscribe("indicators"));
+      subscriptions.push(subscribe("observations"), subscribe("intersections"), subscribe("indicators"), subscribe("decisions"), subscribe("alerts"));
     },
     onWebSocketClose: () => onConnectionChange?.(false),
     onStompError: () => onConnectionChange?.(false),

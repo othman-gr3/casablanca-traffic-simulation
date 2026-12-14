@@ -11,6 +11,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.Map;
 import java.util.stream.Stream;
 
@@ -19,6 +21,7 @@ public class ScenarioCatalogService {
     private final ScenarioRepository scenarios;
     private final ObjectMapper objectMapper;
     private final String scenariosDir;
+    private Set<String> availableIds = Set.of();
 
     public ScenarioCatalogService(
             ScenarioRepository scenarios,
@@ -30,24 +33,19 @@ public class ScenarioCatalogService {
     }
 
     @PostConstruct
-    public void seedScenarios() {
-        List<Scenario> defaults = List.of(
-            new Scenario("casablanca_low", "Boulevard Casablanca - Faible demande", "casablanca", "FAIBLE", 3600, 42),
-            new Scenario("casablanca_medium", "Boulevard Casablanca - Demande moyenne", "casablanca", "MOYENNE", 3600, 42),
-            new Scenario("casablanca_high", "Boulevard Casablanca - Forte demande", "casablanca", "FORTE", 3600, 42)
-        );
-        for (Scenario def : defaults) {
-            if (!scenarios.existsById(def.getId())) {
-                scenarios.save(def);
-            }
-        }
-
+    public synchronized void seedScenarios() {
         Path dir = Path.of(scenariosDir);
-        if (Files.isDirectory(dir)) {
-            try (Stream<Path> files = Files.list(dir)) {
-                files.filter(p -> p.toString().endsWith(".json")).forEach(this::loadFile);
-            } catch (IOException ignored) {
-            }
+        if (!Files.isDirectory(dir)) {
+            throw new IllegalStateException("Répertoire de scénarios introuvable : " + dir.toAbsolutePath());
+        }
+        try (Stream<Path> files = Files.list(dir)) {
+            List<Path> descriptors = files.filter(p -> p.toString().endsWith(".json")).sorted().toList();
+            if (descriptors.isEmpty()) throw new IllegalStateException("Aucun scénario JSON dans " + dir.toAbsolutePath());
+            for (Path path : descriptors) loadFile(path);
+            availableIds = descriptors.stream().map(path -> path.getFileName().toString().replaceFirst("\\.json$", ""))
+                    .collect(Collectors.toUnmodifiableSet());
+        } catch (IOException ex) {
+            throw new IllegalStateException("Impossible de lire les scénarios dans " + dir.toAbsolutePath(), ex);
         }
     }
 
@@ -56,7 +54,9 @@ public class ScenarioCatalogService {
         try {
             Map<String, Object> raw = objectMapper.readValue(Files.readString(path), Map.class);
             String id = (String) raw.get("id");
-            if (id == null) return;
+            if (id == null || !id.equals(path.getFileName().toString().replaceFirst("\\.json$", ""))) {
+                throw new IllegalArgumentException("Identifiant de scénario invalide dans " + path);
+            }
             Scenario scenario = scenarios.findById(id).orElseGet(Scenario::new);
             scenario.setId(id);
             scenario.setNom((String) raw.getOrDefault("nom", id));
@@ -65,15 +65,18 @@ public class ScenarioCatalogService {
             scenario.setDureeSimulee(((Number) raw.getOrDefault("duree_simulee", 3600)).intValue());
             scenario.setSeedDefault(((Number) raw.getOrDefault("seed_default", 42)).intValue());
             scenarios.save(scenario);
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            throw new IllegalStateException("Scénario JSON invalide : " + path.toAbsolutePath(), ex);
         }
     }
 
     public List<Scenario> listAll() {
-        return scenarios.findAll();
+        seedScenarios();
+        return scenarios.findAll().stream().filter(s -> availableIds.contains(s.getId())).toList();
     }
 
     public Scenario getOrThrow(String id) {
-        return scenarios.findById(id).orElse(null);
+        seedScenarios();
+        return availableIds.contains(id) ? scenarios.findById(id).orElse(null) : null;
     }
 }
